@@ -209,7 +209,8 @@ def predict(path: list[tuple[float, float]], arm_in_cart: tuple[float, float],
 
 async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: tuple[float, float],
                  target: tuple[float, float], *, x_limits: tuple[float, float] = (-0.04, 0.09),
-                 tolerance: float = 0.015, max_strokes: int = 8) -> dict:
+                 tolerance: float = 0.015, max_strokes: int = 8,
+                 start: tuple[float, float] = (0.0, 0.0)) -> dict:
     """Move the stand's caster centre to target (metres, in its starting frame) by strokes
     along peg-to-centre lines, which do not turn the stand under either friction law.
 
@@ -217,7 +218,7 @@ async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: t
     from where the pushed peg ended up in the arm frame (joint state only, no model call),
     and the next stroke is chosen from there.
     """
-    position = [0.0, 0.0]
+    position = list(start)
     log = []
     reason = "reached the target"
     for _ in range(max_strokes):
@@ -241,13 +242,16 @@ async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: t
                         candidates.append((gain, peg, step))
         candidates.sort(key=lambda item: -item[0])
         chosen = None
-        for gain, peg, step in candidates[:12]:
+        for gain, peg, step in candidates:
             peg_arm = (peg[0] - position[0] - arm_in_cart[0], peg[1] - position[1] - arm_in_cart[1])
+            if math.hypot(*peg_arm) > 0.33:  # far outside the hook window; skip the reach query
+                continue
             if await plan_push(worm.arm, peg_arm, arm_in_cart, translate=step) is not None:
                 chosen = (peg, peg_arm, step)
                 break
         if chosen is None:
-            reason = "no reachable stroke makes progress from here"
+            reason = ("as close as the available strokes allow" if math.hypot(*error) <= 0.04
+                      else "no reachable stroke makes progress from here")
             break
         peg, peg_arm, step = chosen
         result = await push_peg(worm, peg_arm, arm_in_cart, translate=step)

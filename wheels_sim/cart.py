@@ -53,6 +53,12 @@ class CartSettings:
     # A cube on the desk for the fetch demo, ahead of the arm base; 0 leaves it out.
     # The arm's reach at desk height ends near 0.48 m.
     object_distance_meters: float = _env("OBJECT_DISTANCE", 0.54)
+    object_y_meters: float = _env("OBJECT_Y", 0.0)
+    # A marked drop-off square on the desk (arm frame at the start); 0, 0 leaves it out.
+    basket_x_meters: float = _env("BASKET_X", 0.0)
+    basket_y_meters: float = _env("BASKET_Y", 0.0)
+    # How far back the overview camera sits; wider scenes need more.
+    overview_distance_meters: float = _env("OVERVIEW_DISTANCE", 0.95)
     object_width_meters: float = 0.03
     object_height_meters: float = 0.03
     # Where fetched things go: a spot on the stand top, in the arm's frame (x, y).
@@ -147,11 +153,17 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     for index in range(settings.peg_count):
         world.add_geom(
             name=f"peg{index}", type=box,
-            size=[settings.peg_width_meters / 2, settings.peg_width_meters / 2, 0.03],
+            size=[settings.peg_width_meters / 2, settings.peg_width_meters / 2, 0.02],
             pos=[arm_x + settings.peg_x_meters,
-                 settings.peg_y_meters + index * settings.peg_spacing_meters, desk_top + 0.03],
+                 settings.peg_y_meters + index * settings.peg_spacing_meters, desk_top + 0.02],
             rgba=[0.9, 0.3, 0.1, 1],
         )
+    if settings.basket_x_meters or settings.basket_y_meters:
+        world.add_geom(name="basket", type=box, size=[0.045, 0.045, 0.001], contype=0, conaffinity=0,
+                       pos=[arm_x + settings.basket_x_meters, settings.basket_y_meters, desk_top + 0.001],
+                       rgba=[0.2, 0.6, 0.9, 1])
+    # A camera behind the stand looking at the desk, for sideways travel.
+    world.add_camera(name="behind", pos=[arm_x - 1.15, 0.0, 1.75], xyaxes=[0, -1, 0, 0.6, 0, 0.8], fovy=55)
     # Floor marks every 100 mm ahead of the stand's front foot, to read travel off the clip.
     for index in range(3):
         world.add_geom(type=box, size=[0.004, 0.33, 0.0005], pos=[0.245 + 0.1 * index, 0, 0.0005],
@@ -168,7 +180,8 @@ def add_object(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     half_w, half_h = settings.object_width_meters / 2, settings.object_height_meters / 2
     block = spec.worldbody.add_body(
         name="object",
-        pos=[settings.arm_offset_meters + settings.object_distance_meters, 0, desk_top + half_h],
+        pos=[settings.arm_offset_meters + settings.object_distance_meters, settings.object_y_meters,
+             desk_top + half_h],
     )
     block.add_freejoint()
     block.add_geom(name="object", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half_w, half_w, half_h],
@@ -185,6 +198,8 @@ class CartMonitor:
         names = [model.body(index).name for index in range(model.nbody)]
         self._object = model.body("object").id if "object" in names else None
         self._base = next(model.body(name).id for name in names if name.endswith("base_link"))
+        geoms = [model.geom(index).name for index in range(model.ngeom)]
+        self._basket = model.geom("basket").id if "basket" in geoms else None
 
     def write(self, data: mujoco.MjData) -> None:
         x, y, yaw = (float(data.qpos[a]) for a in self._addresses)
@@ -194,6 +209,10 @@ class CartMonitor:
             offset = data.xpos[self._object] - data.xpos[self._base]
             local = data.xmat[self._base].reshape(3, 3).T @ offset
             state["object_in_arm_frame"] = [round(float(value), 4) for value in local]
+        if self._basket is not None:
+            offset = data.geom_xpos[self._basket] - data.xpos[self._base]
+            local = data.xmat[self._base].reshape(3, 3).T @ offset
+            state["basket_in_arm_frame"] = [round(float(value), 4) for value in local]
         scratch = self._path.with_suffix(".tmp")
         scratch.write_text(json.dumps(state))
         os.replace(scratch, self._path)

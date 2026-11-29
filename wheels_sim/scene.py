@@ -131,7 +131,7 @@ def overview_camera(configs: dict[str, ArmConfig]) -> mujoco.MjvCamera:
     cart_settings = CartSettings()
     centre = np.add(centre, (cart_settings.arm_offset_meters, 0.0, cart_settings.top_height_meters))
     camera.lookat[:] = np.add((0.15, 0.0, 0.05), centre)
-    camera.distance = 0.95 + 2 * spread
+    camera.distance = cart_settings.overview_distance_meters + 2 * spread
     camera.azimuth = 135
     camera.elevation = -25
     return camera

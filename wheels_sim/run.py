@@ -86,7 +86,7 @@ def main(socket_directory: Path, *, timestep_seconds: float | None = None) -> No
             if recorder is None:
                 Path(record_directory).mkdir(parents=True, exist_ok=True)
                 recorder = mujoco.Renderer(model, 720, 1280)
-            recorder.update_scene(data, camera="clip")
+            recorder.update_scene(data, camera=os.environ.get("WHEELS_RECORD_CAMERA", "clip"))
             Image.fromarray(recorder.render()).save(
                 Path(record_directory) / f"{steps // 2:06d}.jpg", quality=90
             )
