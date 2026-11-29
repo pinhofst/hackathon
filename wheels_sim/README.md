@@ -104,6 +104,54 @@ Before the first `--execute`: wheels roll along the arm's forward axis, the anch
 move when pushed by hand, nothing else is within 50 cm of the arm, and someone has a hand on
 the power switch. Speeds default to 0.3 rad/s and a pull stops when any joint passes 60 % load.
 
+## Using the skills in another harness
+
+The skills are plain async functions over the RUA Python SDK; they need `hebbian-rua==0.1.8`
+and `HEBBIAN_STATION_URL`, not this simulator.
+
+| Skill | Call | File |
+|---|---|---|
+| Pull or push the base on a low bar | `await relocate(Inchworm(station, lease, bar_distance_meters=...), distance_mm)` | `inchworm.py` |
+| Find that bar by touch | `await worm.find_bar()` | `inchworm.py` |
+| Grip a post and pull | `grip_pull(station, lease, options)` | `real_test.py` |
+| Pick / release a small object | `await carry.pick_at(arm, moving, [x, y, z], width)`, `carry.place_at(...)` | `carry.py` (needs `skills.py`) |
+| Travel on pegs, closed loop | `await travel(worm, pegs, arm_in_cart, target, roll_axis=...)` | `base_planner.py` |
+| Tool definitions for a model | `RobotToolSpec`s and handlers in `MobileTools` | `mobile_agent.py` |
+
+Things that cost us time, in the order they will bite:
+
+1. **RUA thinks the base is fixed.** Its "world" frame is the arm's base frame. After the base
+   moves, every desk-fixed coordinate is off by the distance moved; use the skill's `moved_mm`
+   or look again.
+2. **"Completed" does not mean "reached".** An unreachable pose is replaced by the closest one.
+   Check `preview_pose` first (a few milliseconds, moves nothing) or the move's limited flag.
+3. **Leave the rest pose elbow first, then wrist.** The gripper rests on the shoulder; a direct
+   move trips the tracking check. `Inchworm._approach` and `real_test.py ready` do this.
+4. **Keep joint speeds at or under 0.6 rad/s**, 0.4 while pushing. The pan joint lags and trips
+   near 1 rad/s.
+5. **Grasp headings are measured from the pan axis**, 39 mm ahead of the frame origin, and the
+   approach direction must lie in the arm's vertical plane (it has five joints). `carry.py`
+   does this; `skills.py` only handles targets straight ahead.
+6. **The tool point is not a finger.** The fixed finger sits 5 mm to one side; a centred
+   approach pushes a 30 mm object away. `carry.py` offsets the tool.
+7. **Contact comes from joint load**, read from the raw `/state` field `measured_joint_efforts`
+   (percent of rated; the SDK's arm state drops it): `wrist_flex` for forward pulls, the mean of
+   `shoulder_pan` or `wrist_flex` for sideways pushes. Thresholds were tuned in simulation only.
+8. **After a RUA trip the arm stays where it stopped**, often still touching something. Enable
+   it again and lift before the next move.
+9. **The gripper's force is capped at 10 %.** An opening above 0.04 after closing means it holds
+   something; never push a peg with the swinging jaw.
+10. **A light base moves when bumped.** One collision rolled the 5 kg box model 148 mm. Re-find
+    the anchor by touch when in doubt.
+11. **Not ready:** sideways travel on a tall leg, picking from the floor, and
+    `real_test.py hook-pull --tall`.
+
+On perception: nothing here locates objects from images. In simulation `look` and
+`locate_object` return ground truth; without it, `fetch_agent.py --no-ground-truth` uses a
+typed-in position and subtracts the reported travel. The agent gets the wrist camera frame (and
+only if `--camera` is passed), which looks down past the fingers; the judge call gets the
+overview camera before and after.
+
 ## Before the real arm
 
 What the hardening does (all tested in simulation only):
