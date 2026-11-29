@@ -1,0 +1,181 @@
+"""Mid-level planner: turn a desired motion of the wheeled stand into tool waypoints.
+
+While the fixed finger pushes on a fixed peg, the peg is a pivot. The arm sets where the
+peg is in its own frame (2 numbers); the stand has 3 (x, y, yaw); caster friction decides
+the third. Two motions come out predictably, like a differential-drive car:
+
+- translate: move the stand along a line. It stays yaw-free when that line passes through
+  the caster centroid and the peg; off that line the stand also pivots.
+- rotate: turn the stand about its caster centroid, which is the cheapest place to turn.
+
+Frames: the cart frame has its origin at the caster centroid, +X forward; the arm frame
+(RUA's "world") is the cart frame shifted by ARM (the arm base in the cart frame).
+All planning is in the cart frame as it was when the move started.
+"""
+
+import math
+from dataclasses import dataclass
+
+from hebbian_rua.client.contract.station_api import GraspOrientation, NamedApproach
+
+from inchworm import Inchworm, LoadMonitor, read_cart
+
+FINGER_HALF_THICKNESS = 0.012   # the fixed finger, across its flat faces
+FIXED_FINGER_OFFSET = 0.020     # fixed finger centre from the tool point, along the jaw axis
+PEG_HALF_WIDTH = 0.010
+START_GAP = 0.008
+STEP = 0.015
+
+
+@dataclass(frozen=True)
+class Waypoint:
+    tool: tuple[float, float]   # arm frame
+    jaw_yaw: float              # radians, jaws close along this direction
+
+
+def _rotate(v: tuple[float, float], angle: float) -> tuple[float, float]:
+    c, s = math.cos(angle), math.sin(angle)
+    return (c * v[0] - s * v[1], s * v[0] + c * v[1])
+
+
+def peg_path(peg_arm: tuple[float, float], arm_in_cart: tuple[float, float], *,
+             translate: tuple[float, float] = (0.0, 0.0), rotate: float = 0.0,
+             steps: int | None = None) -> list[tuple[float, float]]:
+    """Where the peg must appear in the arm frame as the stand translates and rotates."""
+    q0 = (peg_arm[0] + arm_in_cart[0], peg_arm[1] + arm_in_cart[1])
+    radius = math.hypot(*q0)
+    length = math.hypot(*translate) + abs(rotate) * radius
+    count = steps or max(2, math.ceil(length / STEP))
+    path = []
+    for index in range(count + 1):
+        s = index / count
+        shifted = (q0[0] - translate[0] * s, q0[1] - translate[1] * s)
+        q = _rotate(shifted, -rotate * s)
+        path.append((q[0] - arm_in_cart[0], q[1] - arm_in_cart[1]))
+    return path
+
+
+def tool_waypoints(path: list[tuple[float, float]], flip: bool = False) -> list[Waypoint]:
+    """Tool poses that keep the fixed finger's flat face behind the peg along the path."""
+    waypoints = []
+    for index, peg in enumerate(path):
+        ahead = path[min(index + 1, len(path) - 1)]
+        behind = path[max(index - 1, 0)]
+        dx, dy = ahead[0] - behind[0], ahead[1] - behind[1]
+        norm = math.hypot(dx, dy) or 1.0
+        d = (dx / norm, dy / norm)
+        jaw = math.atan2(d[1], d[0]) + (-math.pi / 2 if flip else math.pi / 2)
+        c = (math.cos(jaw), math.sin(jaw))
+        back = FINGER_HALF_THICKNESS + PEG_HALF_WIDTH
+        finger = (peg[0] - d[0] * back, peg[1] - d[1] * back)
+        waypoints.append(Waypoint((finger[0] - FIXED_FINGER_OFFSET * c[0],
+                                   finger[1] - FIXED_FINGER_OFFSET * c[1]), jaw % (2 * math.pi)))
+    first, second = waypoints[0], waypoints[1]
+    dx, dy = second.tool[0] - first.tool[0], second.tool[1] - first.tool[1]
+    norm = math.hypot(dx, dy) or 1.0
+    start = Waypoint((first.tool[0] - START_GAP * dx / norm, first.tool[1] - START_GAP * dy / norm), first.jaw_yaw)
+    return [start, *waypoints]
+
+
+async def _reach_error(arm, waypoint: Waypoint, height: float) -> float:
+    orientation = GraspOrientation(approach=NamedApproach.down, jaw_yaw_radians=waypoint.jaw_yaw)
+    outcome = (await arm.preview_pose([*waypoint.tool, height], orientation)).outcome
+    if getattr(outcome, "within_tolerance", False):
+        return 0.0
+    pose = getattr(outcome, "pose", None)
+    return 999.0 if pose is None else pose.position_error_meters * 1000 + math.degrees(pose.orientation_error_radians)
+
+
+async def push_peg(worm: Inchworm, peg_arm: tuple[float, float], arm_in_cart: tuple[float, float], *,
+                   translate: tuple[float, float] = (0.0, 0.0), rotate: float = 0.0,
+                   height: float = 0.05) -> dict:
+    """Plan and run one stroke on a peg. Returns what the joints and (in simulation) the cart did."""
+    arm, moving, g = worm.arm, worm.moving, worm.geometry
+    path = peg_path(peg_arm, arm_in_cart, translate=translate, rotate=rotate)
+    plan = None
+    for flip in (False, True):
+        candidate = tool_waypoints(path, flip)
+        worst = max([await _reach_error(arm, w, height) for w in (candidate[0], candidate[len(candidate) // 2], candidate[-1])])
+        if worst <= 2.0:
+            plan = candidate
+            break
+    if plan is None:
+        return {"planned": False, "detail": f"stroke is out of reach by about {worst:.0f} mm"}
+    before = read_cart()
+    await worm.ensure_enabled()
+    await moving.set_gripper(0.0)
+    start = plan[0]
+    start_orientation = GraspOrientation(approach=NamedApproach.down, jaw_yaw_radians=start.jaw_yaw)
+    hook = list((await arm.preview_pose([*start.tool, height], start_orientation)).outcome.pose.joints)
+    now = list((await arm.state()).measured_joints)
+    stages = []
+    if now[1] < -1.4:
+        stages.append([now[0], max(now[1], -1.74), min(now[2], 1.68), 0.6, now[4]])
+    tucked = await worm._hook_joints(g.nearest_tool_meters)
+    stages += [[tucked[0], tucked[1] - 0.25, *tucked[2:]], [hook[0], hook[1] - 0.25, *hook[2:]], hook]
+    for joints in stages:
+        moved = await moving.move_to_joints(joints, max_joint_speed=g.transit_joint_speed)
+        if not moved.completed:
+            return {"planned": True, "tripped": True, "detail": f"reach: {moved.detail}"}
+    report: dict = {"planned": True, "tripped": False, "detail": None, "waypoints": len(plan)}
+    async with LoadMonitor() as monitor:
+        for index, waypoint in enumerate(plan[1:], start=1):
+            orientation = GraspOrientation(approach=NamedApproach.down, jaw_yaw_radians=waypoint.jaw_yaw)
+            moved = await moving.move_to_pose([*waypoint.tool, height], orientation, max_joint_speed=g.drag_joint_speed)
+            if not moved.completed:
+                report.update(tripped=True, detail=moved.detail, stopped_at_waypoint=index)
+                break
+    report.update(peak_efforts_percent=monitor.peaks(), peak_lag_radians=round(monitor.peak_lag, 3))
+    after = read_cart()
+    if before and after:
+        report.update(true_x_mm=round((after["x"] - before["x"]) * 1000, 1),
+                      true_y_mm=round((after["y"] - before["y"]) * 1000, 1),
+                      true_yaw_degrees=round(math.degrees(after["yaw"] - before["yaw"]), 2))
+    if not report["tripped"]:
+        now = list((await arm.state()).measured_joints)
+        await moving.move_to_joints([now[0], now[1] - 0.25, *now[2:]], max_joint_speed=g.transit_joint_speed)
+    return report
+
+
+# --- Forward model: what the stand does when the peg is dragged along a path -------------
+
+DEFAULT_CASTERS = ((0.24, 0.22), (0.24, -0.22), (-0.24, 0.22), (-0.24, -0.22))
+
+
+def predict(path: list[tuple[float, float]], arm_in_cart: tuple[float, float],
+            casters: tuple[tuple[float, float], ...] = DEFAULT_CASTERS, *, norm: str = "l1") -> dict:
+    """Quasi-static prediction of the stand's motion for a peg path given in the arm frame.
+
+    With the peg pinned, the stand's pose is fixed by its yaw alone. At each step the yaw
+    that costs the casters the least sliding work is taken (equal load on each caster).
+    norm "l1" matches the simulator's per-axis caster friction; "l2" is isotropic friction.
+    Returns the stand's travel in its starting frame (mm) and yaw (degrees).
+    """
+    ax, ay = arm_in_cart
+    yaw = 0.0
+
+    def caster_positions(angle: float, peg: tuple[float, float]) -> list[tuple[float, float]]:
+        # World frame with the peg at the origin: caster = R(yaw) (c - arm - peg_in_arm).
+        return [_rotate((cx - ax - peg[0], cy - ay - peg[1]), angle) for cx, cy in casters]
+
+    def cost(angle: float, peg: tuple[float, float], previous: list[tuple[float, float]]) -> float:
+        total = 0.0
+        for (x, y), (px, py) in zip(caster_positions(angle, peg), previous):
+            total += abs(x - px) + abs(y - py) if norm == "l1" else math.hypot(x - px, y - py)
+        return total
+
+    start_centre = _rotate((-ax - path[0][0], -ay - path[0][1]), 0.0)
+    for index in range(1, len(path)):
+        previous = caster_positions(yaw, path[index - 1])
+        low, high = yaw - 0.15, yaw + 0.15
+        for _ in range(40):  # ternary search; the cost is convex in the yaw step
+            a, b = low + (high - low) / 3, high - (high - low) / 3
+            if cost(a, path[index], previous) < cost(b, path[index], previous):
+                high = b
+            else:
+                low = a
+        yaw = (low + high) / 2
+    end_centre = _rotate((-ax - path[-1][0], -ay - path[-1][1]), yaw)
+    return {"x_mm": round((end_centre[0] - start_centre[0]) * 1000, 1),
+            "y_mm": round((end_centre[1] - start_centre[1]) * 1000, 1),
+            "yaw_degrees": round(math.degrees(yaw), 2)}
