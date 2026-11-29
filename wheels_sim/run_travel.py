@@ -24,7 +24,13 @@ async def main(target_mm: tuple[float, float]) -> None:
     async with StationClient() as station:
         async with station.holding_lease("sideways travel") as lease:
             worm = Inchworm(station, lease)
-            report = await travel(worm, pegs, arm_in_cart, (target_mm[0] / 1000, target_mm[1] / 1000))
+            options = {}
+            if settings.get("anchor") == "leg":
+                # Tall, wide anchors: push with the finger's flat side, which needs less room.
+                options = {"modes": ("side", "side-flipped"), "peg_half_width": settings["leg_width_meters"] / 2}
+            if settings.get("roll_axis"):
+                options["roll_axis"] = settings["roll_axis"]
+            report = await travel(worm, pegs, arm_in_cart, (target_mm[0] / 1000, target_mm[1] / 1000), **options)
     cart = read_cart()
     report["simulator_ground_truth"] = {"x_mm": round(cart["x"] * 1000, 1), "y_mm": round(cart["y"] * 1000, 1),
                                         "yaw_degrees": round(math.degrees(cart["yaw"]), 2)}

@@ -75,6 +75,35 @@ overview images. Clip: `results/fetch_sim_clip.mp4` (2x speed, model thinking ti
   reach the arm's base height or higher. Straight-down reach at the hook height is 140-285 mm
   from the base, so one anchor gives about 120 mm of travel and the bar starts about 250 mm ahead.
 
+## First try on the real arm
+
+Nothing in this folder has run on hardware. `real_test.py` is the only script meant for the
+real station, and it goes one small step at a time. Every step that moves the arm is a dry
+run (poses checked with RUA's preview, nothing moves) until `--execute` is added, and a real
+station is refused without `--real`.
+
+```sh
+export HEBBIAN_STATION_URL=http://<station-host>:8792      # the real station
+CLIENT="uv run -q --no-project --python 3.12 --with hebbian-rua[gemini]==0.1.8 python"
+$CLIENT real_test.py state --real                           # read-only; check joints and loads look sane
+$CLIENT real_test.py ready --real                           # dry run, then again with --execute
+# Grip a fixed post straight ahead (centre 300 mm from the arm base, 40 mm wide) and pull 30 mm:
+$CLIENT real_test.py grip-pull --real --anchor-mm 300 --width-mm 40
+$CLIENT real_test.py grip-pull --real --anchor-mm 300 --width-mm 40 --execute
+# Or hook behind a low bar 250 mm ahead (20 mm wide, top above 50 mm) and pull 30 mm:
+$CLIENT real_test.py hook-pull --real --anchor-mm 250 --width-mm 20 --execute
+```
+
+What the simulator says to expect, on a model of the wheeled box (guessed size, 5 kg, 2 N to
+roll): `grip-pull` moved the box 29.0 mm for 29.8 mm of tool travel with joint loads under
+20 %; `hook-pull` on a bar moved it 27.1 mm and reported 31.4 mm. `hook-pull --tall` on a leg
+is unreliable: it turned the box 5 degrees. Measure the real travel with a ruler or floor tape;
+the script only knows what the joints did.
+
+Before the first `--execute`: wheels roll along the arm's forward axis, the anchor does not
+move when pushed by hand, nothing else is within 50 cm of the arm, and someone has a hand on
+the power switch. Speeds default to 0.3 rad/s and a pull stops when any joint passes 60 % load.
+
 ## Before the real arm
 
 What the hardening does (all tested in simulation only):

@@ -169,11 +169,18 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     if settings.anchor == "leg":
         # One fixed table leg from the floor to above the arm; the gripper hooks behind it.
         half = settings.leg_width_meters / 2
-        world.add_geom(name="bar", type=box, size=[half, half, 0.375],
-                       pos=[arm_x + settings.bar_distance_meters, 0, 0.375], rgba=[0.9, 0.3, 0.1, 1])
+        if settings.peg_count:
+            # Table legs at the peg positions, for sideways travel.
+            for index in range(settings.peg_count):
+                world.add_geom(name=f"peg{index}", type=box, size=[half, half, 0.375], rgba=[0.9, 0.3, 0.1, 1],
+                               pos=[arm_x + settings.peg_x_meters,
+                                    settings.peg_y_meters + index * settings.peg_spacing_meters, 0.375])
+        else:
+            world.add_geom(name="bar", type=box, size=[half, half, 0.375],
+                           pos=[arm_x + settings.bar_distance_meters, 0, 0.375], rgba=[0.9, 0.3, 0.1, 1])
         world.add_geom(type=box, size=[0.35, 0.30, 0.012], pos=[arm_x + settings.bar_distance_meters + 0.31, 0.26, 0.762],
                        rgba=[0.85, 0.82, 0.75, 0.5], contype=0, conaffinity=0)
-        world.add_camera(name="behind", pos=[arm_x - 1.15, 0.0, 1.75], xyaxes=[0, -1, 0, 0.6, 0, 0.8], fovy=55)
+        world.add_camera(name="behind", pos=[arm_x - 0.75, 0.0, 1.15], xyaxes=[0, -1, 0, 0.64, 0, 0.77], fovy=52)
         world.add_camera(name="clip", pos=[0.25, -1.05, 0.75], xyaxes=[1, 0, 0, 0, 0.42, 0.91], fovy=50)
         for index in range(3):
             world.add_geom(type=box, size=[0.004, 0.33, 0.0005], pos=[0.30 + 0.1 * index, 0, 0.0005],

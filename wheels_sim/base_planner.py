@@ -24,13 +24,19 @@ FINGER_HALF_THICKNESS = 0.012   # the fixed finger, across its flat faces
 FIXED_FINGER_OFFSET = 0.020     # fixed finger centre from the tool point, along the jaw axis
 PEG_HALF_WIDTH = 0.010
 START_GAP = 0.008
+# Free-air sweeps average about 5 % on the pan and wrist; pushing 6 N of drag averages far more.
+ENGAGED_MEAN_PERCENT = 12.0
 STEP = 0.015
+
+
+FINGER_HALF_LENGTH = 0.015      # the fixed finger, along the jaw axis
 
 
 @dataclass(frozen=True)
 class Waypoint:
-    tool: tuple[float, float]   # arm frame
-    jaw_yaw: float              # radians, jaws close along this direction
+    tool: tuple[float, float]        # arm frame
+    jaw_yaw: float                   # radians, jaws close along this direction
+    peg_offset: tuple[float, float]  # where the pushed peg is relative to the tool
 
 
 def _rotate(v: tuple[float, float], angle: float) -> tuple[float, float]:
@@ -55,8 +61,15 @@ def peg_path(peg_arm: tuple[float, float], arm_in_cart: tuple[float, float], *,
     return path
 
 
-def tool_waypoints(path: list[tuple[float, float]], flip: bool = False) -> list[Waypoint]:
-    """Tool poses that keep the fixed finger's flat face behind the peg along the path."""
+def tool_waypoints(path: list[tuple[float, float]], mode: str = "end",
+                   peg_half_width: float = PEG_HALF_WIDTH) -> list[Waypoint]:
+    """Tool poses that keep the fixed finger pushing the peg along the path.
+
+    "end" pushes with the fixed finger's outer end face, jaws along the push: the weak
+    swinging jaw sits behind the fixed finger and the peg cannot wedge between them.
+    "side" and "side-flipped" push with a flat side of the fixed finger, jaws across the
+    push; they reach poses the end push cannot, but a peg about 1 cm off slips into the gap.
+    """
     waypoints = []
     for index, peg in enumerate(path):
         ahead = path[min(index + 1, len(path) - 1)]
@@ -64,16 +77,21 @@ def tool_waypoints(path: list[tuple[float, float]], flip: bool = False) -> list[
         dx, dy = ahead[0] - behind[0], ahead[1] - behind[1]
         norm = math.hypot(dx, dy) or 1.0
         d = (dx / norm, dy / norm)
-        jaw = math.atan2(d[1], d[0]) + (-math.pi / 2 if flip else math.pi / 2)
-        c = (math.cos(jaw), math.sin(jaw))
-        back = FINGER_HALF_THICKNESS + PEG_HALF_WIDTH
-        finger = (peg[0] - d[0] * back, peg[1] - d[1] * back)
-        waypoints.append(Waypoint((finger[0] - FIXED_FINGER_OFFSET * c[0],
-                                   finger[1] - FIXED_FINGER_OFFSET * c[1]), jaw % (2 * math.pi)))
+        if mode == "end":
+            jaw = math.atan2(d[1], d[0])
+            reach = peg_half_width + FINGER_HALF_LENGTH + FIXED_FINGER_OFFSET
+            offset = (d[0] * reach, d[1] * reach)
+        else:
+            jaw = math.atan2(d[1], d[0]) + (-math.pi / 2 if mode == "side-flipped" else math.pi / 2)
+            c = (math.cos(jaw), math.sin(jaw))
+            back = FINGER_HALF_THICKNESS + peg_half_width
+            offset = (d[0] * back + FIXED_FINGER_OFFSET * c[0], d[1] * back + FIXED_FINGER_OFFSET * c[1])
+        waypoints.append(Waypoint((peg[0] - offset[0], peg[1] - offset[1]), jaw % (2 * math.pi), offset))
     first, second = waypoints[0], waypoints[1]
     dx, dy = second.tool[0] - first.tool[0], second.tool[1] - first.tool[1]
     norm = math.hypot(dx, dy) or 1.0
-    start = Waypoint((first.tool[0] - START_GAP * dx / norm, first.tool[1] - START_GAP * dy / norm), first.jaw_yaw)
+    start = Waypoint((first.tool[0] - START_GAP * dx / norm, first.tool[1] - START_GAP * dy / norm),
+                     first.jaw_yaw, first.peg_offset)
     return [start, *waypoints]
 
 
@@ -86,13 +104,17 @@ async def _reach_error(arm, waypoint: Waypoint, height: float) -> float:
     return 999.0 if pose is None else pose.position_error_meters * 1000 + math.degrees(pose.orientation_error_radians)
 
 
+ALL_MODES = ("end", "side", "side-flipped")
+
+
 async def plan_push(arm, peg_arm: tuple[float, float], arm_in_cart: tuple[float, float], *,
                     translate: tuple[float, float] = (0.0, 0.0), rotate: float = 0.0,
-                    height: float = 0.05) -> list[Waypoint] | None:
+                    height: float = 0.05, modes: tuple[str, ...] = ALL_MODES,
+                    peg_half_width: float = PEG_HALF_WIDTH) -> list[Waypoint] | None:
     """Tool waypoints for one stroke, or None when the arm cannot reach them."""
     path = peg_path(peg_arm, arm_in_cart, translate=translate, rotate=rotate)
-    for flip in (False, True):
-        candidate = tool_waypoints(path, flip)
+    for mode in modes:
+        candidate = tool_waypoints(path, mode, peg_half_width)
         probes = (candidate[0], candidate[len(candidate) // 2], candidate[-1])
         # 4 mm of slack: the first waypoint only sets the approach gap ahead of the peg.
         if max([await _reach_error(arm, w, height) for w in probes]) <= 4.0:
@@ -100,20 +122,14 @@ async def plan_push(arm, peg_arm: tuple[float, float], arm_in_cart: tuple[float,
     return None
 
 
-def peg_from_tool(tool: tuple[float, float], waypoint: Waypoint, direction: tuple[float, float]) -> tuple[float, float]:
-    """Invert tool_waypoints: where the peg is, given where the tool ended while pushing it."""
-    c = (math.cos(waypoint.jaw_yaw), math.sin(waypoint.jaw_yaw))
-    back = FINGER_HALF_THICKNESS + PEG_HALF_WIDTH
-    return (tool[0] + FIXED_FINGER_OFFSET * c[0] + direction[0] * back,
-            tool[1] + FIXED_FINGER_OFFSET * c[1] + direction[1] * back)
-
-
 async def push_peg(worm: Inchworm, peg_arm: tuple[float, float], arm_in_cart: tuple[float, float], *,
                    translate: tuple[float, float] = (0.0, 0.0), rotate: float = 0.0,
-                   height: float = 0.05) -> dict:
+                   height: float = 0.05, modes: tuple[str, ...] = ALL_MODES,
+                   peg_half_width: float = PEG_HALF_WIDTH) -> dict:
     """Plan and run one stroke on a peg. Returns what the joints and (in simulation) the cart did."""
     arm, moving, g = worm.arm, worm.moving, worm.geometry
-    plan = await plan_push(arm, peg_arm, arm_in_cart, translate=translate, rotate=rotate, height=height)
+    plan = await plan_push(arm, peg_arm, arm_in_cart, translate=translate, rotate=rotate, height=height,
+                           modes=modes, peg_half_width=peg_half_width)
     if plan is None:
         return {"planned": False, "detail": "stroke is out of reach"}
     before = read_cart()
@@ -127,7 +143,10 @@ async def push_peg(worm: Inchworm, peg_arm: tuple[float, float], arm_in_cart: tu
     if now[1] < -1.4:
         stages.append([now[0], max(now[1], -1.74), min(now[2], 1.68), 0.6, now[4]])
     tucked = await worm._hook_joints(g.nearest_tool_meters)
-    stages += [[tucked[0], tucked[1] - 0.25, *tucked[2:]], [hook[0], hook[1] - 0.25, *hook[2:]], hook]
+    # Rise close to the base, turn toward the start while still tucked, then reach straight out
+    # and come down: the arm stays compact while it turns, clear of pegs and table legs.
+    stages += [[tucked[0], tucked[1] - 0.25, *tucked[2:]], [hook[0], tucked[1] - 0.25, *tucked[2:]],
+               [hook[0], hook[1] - 0.25, *hook[2:]], hook]
     for joints in stages:
         moved = await moving.move_to_joints(joints, max_joint_speed=g.transit_joint_speed)
         if not moved.completed:
@@ -143,20 +162,23 @@ async def push_peg(worm: Inchworm, peg_arm: tuple[float, float], arm_in_cart: tu
     report.update(peak_efforts_percent=monitor.peaks(), peak_lag_radians=round(monitor.peak_lag, 3))
     # Where the peg ended up in the arm frame, from measured joints: the stroke's own feedback.
     tool_now = (await arm.state()).tool.position
-    last, before_last = plan[-1], plan[-2]
-    dx, dy = last.tool[0] - before_last.tool[0], last.tool[1] - before_last.tool[1]
-    norm = math.hypot(dx, dy) or 1.0
-    peg_end = peg_from_tool((tool_now[0], tool_now[1]), last, (dx / norm, dy / norm))
+    last = plan[-1]
+    peg_end = (tool_now[0] + last.peg_offset[0], tool_now[1] + last.peg_offset[1])
+    # Contact is judged on the average load over the stroke: a peg that slips past the finger
+    # gives a brief spike, a peg being pushed loads the pan or wrist the whole way.
+    means = monitor.means()
+    sustained = max(means["shoulder_pan"], means["wrist_flex"])
     report.update(peg_end_arm_mm=[round(peg_end[0] * 1000, 1), round(peg_end[1] * 1000, 1)],
-                  engaged=max(monitor.peak[0], monitor.peak[3]) >= 12.0)
+                  mean_push_effort_percent=sustained, engaged=sustained >= ENGAGED_MEAN_PERCENT)
     after = read_cart()
     if before and after:
         report.update(true_x_mm=round((after["x"] - before["x"]) * 1000, 1),
                       true_y_mm=round((after["y"] - before["y"]) * 1000, 1),
                       true_yaw_degrees=round(math.degrees(after["yaw"] - before["yaw"]), 2))
-    if not report["tripped"]:
-        now = list((await arm.state()).measured_joints)
-        await moving.move_to_joints([now[0], now[1] - 0.25, *now[2:]], max_joint_speed=g.transit_joint_speed)
+    # Lift clear whatever happened, so the next reach starts above the pegs.
+    await worm.ensure_enabled()
+    now = list((await arm.state()).measured_joints)
+    await moving.move_to_joints([now[0], max(now[1] - 0.25, -1.70), *now[2:]], max_joint_speed=g.transit_joint_speed)
     return report
 
 
@@ -210,9 +232,11 @@ def predict(path: list[tuple[float, float]], arm_in_cart: tuple[float, float],
 async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: tuple[float, float],
                  target: tuple[float, float], *, x_limits: tuple[float, float] = (-0.04, 0.09),
                  tolerance: float = 0.015, max_strokes: int = 8,
-                 start: tuple[float, float] = (0.0, 0.0)) -> dict:
+                 start: tuple[float, float] = (0.0, 0.0), modes: tuple[str, ...] = ALL_MODES,
+                 peg_half_width: float = PEG_HALF_WIDTH, roll_axis: str = "") -> dict:
     """Move the stand's caster centre to target (metres, in its starting frame) by strokes
     along peg-to-centre lines, which do not turn the stand under either friction law.
+    With roll_axis set ("x" or "y") the base has one-way wheels and strokes run along it.
 
     pegs are in the same starting frame. After every stroke the stand's position is taken
     from where the pushed peg ended up in the arm frame (joint state only, no model call),
@@ -229,7 +253,10 @@ async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: t
         for peg in pegs:
             r = (peg[0] - position[0], peg[1] - position[1])
             distance = math.hypot(*r)
-            if distance < 0.04:
+            if roll_axis:
+                # One-way wheels: the base only rolls along this axis, whichever peg is pushed.
+                r, distance = ((1.0, 0.0) if roll_axis == "x" else (0.0, 1.0)), 1.0
+            elif distance < 0.04:
                 continue
             for sign in (1.0, -1.0):  # pull toward the peg, or push away from it
                 for length in (0.14, 0.11, 0.08, 0.05, 0.03):
@@ -246,7 +273,8 @@ async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: t
             peg_arm = (peg[0] - position[0] - arm_in_cart[0], peg[1] - position[1] - arm_in_cart[1])
             if math.hypot(*peg_arm) > 0.33:  # far outside the hook window; skip the reach query
                 continue
-            if await plan_push(worm.arm, peg_arm, arm_in_cart, translate=step) is not None:
+            if await plan_push(worm.arm, peg_arm, arm_in_cart, translate=step, modes=modes,
+                               peg_half_width=peg_half_width) is not None:
                 chosen = (peg, peg_arm, step)
                 break
         if chosen is None:
@@ -254,9 +282,10 @@ async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: t
                       else "no reachable stroke makes progress from here")
             break
         peg, peg_arm, step = chosen
-        result = await push_peg(worm, peg_arm, arm_in_cart, translate=step)
+        result = await push_peg(worm, peg_arm, arm_in_cart, translate=step, modes=modes,
+                                peg_half_width=peg_half_width)
         entry = {"peg_mm": [round(v * 1000) for v in peg], "step_mm": [round(v * 1000, 1) for v in step],
-                 **{k: result.get(k) for k in ("tripped", "engaged", "detail", "peak_efforts_percent",
+                 **{k: result.get(k) for k in ("tripped", "engaged", "detail", "peak_efforts_percent", "mean_push_effort_percent",
                                                "true_x_mm", "true_y_mm", "true_yaw_degrees")}}
         log.append(entry)
         if result.get("tripped") or not result.get("engaged"):
