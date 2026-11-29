@@ -7,6 +7,9 @@ finishes, a separate Gemini call judges the claim from before and after overview
 
 Usage (simulated station running):
   python fetch_agent.py [--model NAME] [--camera sim_wrist] [--max-turns 12] [--no-judge]
+      [--no-ground-truth --object-mm 540 0 55 --tray-mm 0 -170]
+With --no-ground-truth (or no cart_state.json) locate_object reports the given cube position
+minus the distance relocate reported (dead reckoning), as it would have to on hardware.
 """
 
 import argparse
@@ -15,9 +18,9 @@ import json
 
 from hebbian_rua import RobotToolCall, RobotToolResult, RobotToolSpec
 
+import estimate
 import skills
 from gemini_config import MODEL
-from inchworm import read_cart
 from judge import judge
 from relocate_agent import FINISH, RELOCATE, RelocateTools, run
 
@@ -70,6 +73,7 @@ class FetchTools(RelocateTools):
     plan: skills.GraspPlan | None = None
     before_jpeg: bytes | None = None
     use_judge: bool = True
+    where: estimate.ObjectEstimate = estimate.ObjectEstimate()
 
     @property
     def tools(self) -> list[RobotToolSpec]:
@@ -95,22 +99,23 @@ class FetchTools(RelocateTools):
                     print("JUDGE:", json.dumps(verdict), flush=True)
         return results
 
-    def _settings(self) -> tuple[dict, list[float]]:
-        cart = read_cart() or {}
-        settings = cart.get("settings", {})
-        return cart, [settings.get("tray_x_meters", 0.0), settings.get("tray_y_meters", -0.17), 0.0]
+    async def _relocate(self, call: RobotToolCall) -> RobotToolResult:
+        result = await super()._relocate(call)
+        if isinstance(result.data, dict) and "moved_mm" in result.data:
+            self.where.after_relocate(result.data["moved_mm"])
+        return result
 
     def _locate(self, call: RobotToolCall) -> RobotToolResult:
-        cart, tray = self._settings()
-        if "object_in_arm_frame" not in cart:
+        try:
+            cube = self.where.object_m()
+        except (KeyError, TypeError):
             text = "No object position is available"
             return RobotToolResult(call, text, is_error=True, data=text)
-        width = round(cart["settings"]["object_width_meters"] * 1000)
         report = {
-            "cube_centre_mm": [round(value * 1000) for value in cart["object_in_arm_frame"]],
-            "cube_edge_mm": width,
-            "tray_spot_mm": [round(value * 1000) for value in tray],
-            "source": "simulator ground truth; on hardware this comes from the pointing model",
+            "cube_centre_mm": [round(value * 1000) for value in cube],
+            "cube_edge_mm": round(self.where.width_m() * 1000),
+            "tray_spot_mm": [round(value * 1000) for value in self.where.tray_m()],
+            "source": self.where.source(),
         }
         return RobotToolResult(call, json.dumps(report), is_error=False, data=report)
 
@@ -119,8 +124,7 @@ class FetchTools(RelocateTools):
             point = [float(call.arguments[name]) / 1000 for name in ("x_mm", "y_mm", "z_mm")]
         except (KeyError, TypeError, ValueError) as error:
             return RobotToolResult(call, f"bad arguments: {error}", is_error=True, data=str(error))
-        cart, tray = self._settings()
-        width = cart.get("settings", {}).get("object_width_meters", 0.03)
+        tray, width = self.where.tray_m(), self.where.width_m()
         arm, moving = self.station.arm(self.arm), self.lease.arm(self.arm)
         plan, shortfall = await skills.plan_grasp(arm, point, tray, width)
         if plan is None:
@@ -149,7 +153,9 @@ if __name__ == "__main__":
     parser.add_argument("--bar-mm", type=float, default=250.0)
     parser.add_argument("--max-turns", type=int, default=12)
     parser.add_argument("--no-judge", action="store_true")
+    estimate.add_arguments(parser)
     options = parser.parse_args()
+    FetchTools.where = estimate.from_arguments(options)
     FetchTools.use_judge = not options.no_judge
     asyncio.run(run(options.task, options.model, options.camera, options.bar_mm,
                     options.max_turns, FetchTools, INSTRUCTIONS))
