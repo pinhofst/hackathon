@@ -291,3 +291,53 @@ def slide_to_reach(target: list[float], post: tuple[float, float]) -> float:
     # After the slide the post is at post_y - needed; keep it inside the grip's window.
     needed = min(max(needed, post[1] - POST_SIDE_LIMIT_METERS), post[1] + POST_SIDE_LIMIT_METERS)
     return round(needed * 1000, 1)
+
+
+async def push_post(arm, moving, tool_at_post: list[float], orientation, approach: list[float], distance_mm: float, *,
+                    width: float = 0.04, speed: float = 0.3, effort_limit: float = 60.0) -> dict:
+    """Push the base away from a post with the closed fingertips: no grasp needed.
+
+    tool_at_post is where the tool point would be with the post between the fingers (a taught
+    grasp, say). The closed gripper comes to 30 mm short of the post's near face, then advances
+    along the arm's own plane; once it touches, the post stays and the base rolls back.
+    """
+    heading = math.atan2(tool_at_post[1], tool_at_post[0] - carry.PAN_AXIS_X)
+    along = (math.cos(heading), math.sin(heading))
+    face = [tool_at_post[0] - along[0] * (width / 2 + 0.005), tool_at_post[1] - along[1] * (width / 2 + 0.005), tool_at_post[2]]
+    start = [face[0] - along[0] * 0.03, face[1] - along[1] * 0.03, face[2]]
+    report: dict = {"requested_mm": distance_mm, "verified_by": "joint state: tool travel past the post's near face"}
+    if await skills._error_mm(arm, skills._back(start, approach, 0.03), orientation) > 5.0:
+        return {**report, "pushed_mm": 0.0, "stopped_because": "the start of the push is out of reach"}
+    before = read_cart()
+    if (problem := await _unfold(arm, moving, speed)):
+        return {**report, "pushed_mm": 0.0, "stopped_because": f"could not leave the rest pose: {problem}"}
+    await moving.set_gripper(0.0)
+    for position in (skills._back(start, approach, 0.03), start):
+        moved = await moving.move_to_pose(position, orientation, max_joint_speed=speed)
+        if not moved.completed:
+            return {**report, "pushed_mm": 0.0, "stopped_because": f"approach stopped: {moved.detail}"}
+    total = 0.03 + distance_mm / 1000
+    steps = max(1, math.ceil(total / STEP_METERS))
+    reason, peak = "reached the requested distance", 0.0
+    for index in range(1, steps + 1):
+        target = [start[0] + along[0] * total * index / steps, start[1] + along[1] * total * index / steps, start[2]]
+        moved = await moving.move_to_pose(target, orientation, max_joint_speed=speed)
+        loads = await _loads()
+        peak = max(peak, max(loads.values(), default=0.0))
+        if not moved.completed and "short" not in (moved.detail or ""):
+            reason = f"RUA stopped the move: {moved.detail}"
+            break
+        if max(loads.values(), default=0.0) > effort_limit:
+            worst = max(loads, key=loads.get)
+            reason = f"effort limit: {worst} at {loads[worst]:.0f} % of rated"
+            break
+    here = (await arm.state()).tool.position
+    past_face = ((here[0] - face[0]) * along[0] + (here[1] - face[1]) * along[1]) * 1000
+    report.update(pushed_mm=round(max(0.0, past_face), 1), stopped_because=reason, peak_joint_effort_percent=round(peak, 1))
+    after = read_cart()
+    if before and after:
+        report["simulator_ground_truth_mm"] = {"along_x": round((after["x"] - before["x"]) * 1000, 1),
+                                               "along_y": round((after["y"] - before["y"]) * 1000, 1),
+                                               "yaw_degrees": round(math.degrees(after["yaw"] - before["yaw"]), 2)}
+    await moving.move_to_pose(skills._back(list(here), approach, 0.03), orientation, max_joint_speed=speed)
+    return report

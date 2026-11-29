@@ -16,6 +16,8 @@ Showing the grasp by hand (best when the post is not dead ahead, or is an odd sh
   (put the open gripper around the post exactly where it should grip, and hold it there)
   python real_test.py teach                      read-only: saves that tool pose to taught_grasp.json
   python real_test.py grip-pull --taught taught_grasp.json [--pull-mm 30] [--execute]
+  python real_test.py push --taught taught_grasp.json --width-mm 50 [--pull-mm 30] [--execute]
+        no grasp: the closed claw touches the post's near face and extends; the base rolls back
 
 The station is taken from HEBBIAN_STATION_URL (default http://127.0.0.1:8792). Against a real
 arm the script also needs --real, so a command meant for the simulator cannot move hardware.
@@ -119,6 +121,29 @@ async def grip_pull_taught(station, lease, options) -> None:
     say("grip-pull", report)
 
 
+async def push(station, lease, options) -> None:
+    """Closed fingertips against the post's near face, then extend: the base rolls back. No grasp."""
+    from hebbian_rua.client.contract.station_api import QuaternionOrientation
+
+    arm, moving = station.arm("arm"), lease.arm("arm")
+    if not options.taught:
+        say("push", "needs --taught FILE: show the spot with limp and teach first")
+        return
+    with open(options.taught) as handle:
+        taught = json.load(handle)
+    approach = grip.approach_of(taught["quaternion"])
+    say("plan", {"post_at_tool_mm": [round(v * 1000) for v in taught["position"]], "post_width_mm": options.width_mm,
+                 "push_mm": options.pull_mm, "note": "the claw closes first, then touches the near face and extends"})
+    if not options.execute:
+        say("dry run", "nothing moved; add --execute")
+        return
+    await Inchworm(station, lease).ensure_enabled()
+    report = await grip.push_post(arm, moving, list(taught["position"]), QuaternionOrientation(quaternion=list(taught["quaternion"])),
+                                  approach, options.pull_mm, width=options.width_mm / 1000, speed=options.speed,
+                                  effort_limit=options.effort_limit)
+    say("push", report)
+
+
 async def grip_pull(station, lease, options) -> None:
     if options.taught:
         await grip_pull_taught(station, lease, options)
@@ -210,14 +235,14 @@ async def main(options) -> None:
                 say("dry run", "nothing changed; add --execute")
             return
         async with station.holding_lease(f"real test: {options.step}") as lease:
-            step = {"ready": ready, "grip-pull": grip_pull, "hook-pull": hook_pull}[options.step]
+            step = {"ready": ready, "grip-pull": grip_pull, "hook-pull": hook_pull, "push": push}[options.step]
             await step(station, lease, options)
         await show_state(station)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("state", "limp", "teach", "ready", "grip-pull", "hook-pull"))
+    parser.add_argument("step", choices=("state", "limp", "teach", "ready", "push", "grip-pull", "hook-pull"))
     parser.add_argument("--taught", default=None, help="file with a grasp shown by hand (written by teach)")
     parser.add_argument("--real", action="store_true", help="allow a station that is not the simulator")
     parser.add_argument("--execute", action="store_true", help="actually move; without it the step is a dry run")

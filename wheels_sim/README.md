@@ -135,6 +135,15 @@ $CLIENT real_test.py grip-pull --real --taught taught_grasp.json            # dr
 $CLIENT real_test.py grip-pull --real --taught taught_grasp.json --execute  # 30 mm pull
 ```
 
+If the post does not fit the jaws, or the arm meets it corner-on, skip the grasp and push:
+
+```sh
+$CLIENT real_test.py push --real --taught taught_grasp.json --width-mm 50 --execute
+```
+
+The claw closes, touches the post's near face and extends 30 mm; the base rolls back. In
+simulation a 40 mm push moved the box 35.5 mm with no yaw.
+
 The taught pose carries the distance, the sideways offset, the gripper's angle and the arm's
 calibration in one go. In simulation a taught grasp pulled the box 58.9 mm for 60 asked.
 
