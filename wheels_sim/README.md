@@ -14,7 +14,7 @@ see "First try on the real arm".
 | Capability | Result in simulation | Script | Clip in `results/` |
 |---|---|---|---|
 | Travel with no anchor: press the fingertips on the bench and drag | Box rolled 407-425 mm in three strokes | `paddle.py` | `paddle_sim_clip.mp4` |
-| Collect three cubes along a 1.5 m bench (two out of reach) | Gemini: all three on the lid, 697 mm travelled, 14 requests; also scripted | `box_agent.py`, `test_bench.py` | `bench_gemini_sim_clip.mp4` |
+| Collect three cubes along a 1.5 m bench (two out of reach) | Gemini: all three on the lid, 697 mm travelled, 14 requests; scripted: 3 of 3 runs | `box_agent.py`, `test_bench.py` | `bench_gemini_sim_clip.mp4` |
 | The model finds its own grasp from camera images, no coordinates | Gripped a table leg on the first attempt, pulled 59 mm, 10 requests | `servo_agent.py` | `servo_grip_sim_clip.mp4` |
 | Grip a table leg and pull or push the base | 98 mm for 100 asked, 152 mm for 150, no slip | `grip.py` | `leg_grasp_sim_clip.mp4` |
 | Fetch a cube that starts out of reach | Gemini: 2 of 2 on the stand, 2 of 2 on the box (by ground truth) | `fetch_agent.py`, `box_agent.py` | `box_leg_fetch_sim_clip.mp4` |
