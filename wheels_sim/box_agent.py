@@ -35,21 +35,21 @@ POINT = {
 LOOK = RobotToolSpec(
     name="look",
     description=("Where things are right now in the arm's frame, in millimetres: the object, the drop-off "
-                 "point on the lid, and the table leg the arm can grip. Call it again after the box moves."),
+                 "point on the base top, and the table leg the arm can grip. Call it again after the base moves."),
     parameters_schema=NO_ARGUMENTS,
 )
 APPROACH = RobotToolSpec(
     name="approach",
-    description=("Roll the box along its wheels until this point is within the arm's reach, by gripping the "
-                 "table leg and pulling. The skill works out the distance itself and reports how far the box "
-                 "moved. Needs an empty gripper."),
+    description=("Move the base until this point is within the arm's reach, by gripping the table leg and "
+                 "pulling, or with no anchor by paddling on the table top along it and toward it as needed. "
+                 "The skill works out the distance itself and reports how far the base moved. Needs an empty gripper."),
     parameters_schema=POINT,
 )
 MOVE = RobotToolSpec(
     name="move_base",
-    description=("Roll the box along its wheels by gripping the table leg. Wheels along X: distance_mm > 0 "
-                 "is toward the leg. Wheels along Y: > 0 is to the arm's left. Needs an empty gripper. "
-                 "Prefer approach when you have a target point."),
+    description=("Roll the base a distance. With a table leg: wheels along X, distance_mm > 0 is toward "
+                 "the leg; wheels along Y, > 0 is to the arm's left. With no anchor (casters): only negative, "
+                 "which backs the base away from the table. Needs an empty gripper. Prefer approach when you have a target point."),
     parameters_schema={
         "type": "object",
         "properties": {"distance_mm": {"type": "number", "minimum": -300, "maximum": 300}},
@@ -70,16 +70,19 @@ PLACE = RobotToolSpec(
 )
 OVERVIEW = "sim_overview"
 INSTRUCTIONS = (
-    "You control an SO-101 arm mounted on the lid of a storage box with wheels and no motors. The wheels "
-    "roll along one axis only; look says which, and how the arm moves the box: by gripping a fixed table "
-    "leg, or with no anchor by pressing its fingertips on the bench top and dragging. approach rolls the "
-    "box until a point is within reach and is the tool to use before a pick that is out of reach; "
-    "move_base rolls it a given distance and only works with a table leg. Coordinates are the arm's own frame: "
-    "+X forward, +Y left, +Z up, Z=0 the lid. After the box moves, everything fixed to the room shifts "
+    "You control an SO-101 arm mounted on the top of a base with wheels and no motors. look says which "
+    "way the wheels roll (one axis, or any direction on casters) and how the arm moves the base: by "
+    "gripping a fixed table leg, or with no anchor by pressing its fingertips on the table top and "
+    "dragging. A target may be both along the table and too deep into it, so the base may need to move "
+    "along the table and toward it; approach handles both and is the tool to use before a pick that is "
+    "out of reach. move_base moves it a given distance: with a table leg either way, with no anchor only "
+    "negative (back away from the table). Coordinates are the arm's own frame: "
+    "+X forward, +Y left, +Z up, Z=0 the base top. After the base moves, everything fixed to the room shifts "
     "the other way in this frame, so call look again before using coordinates. The gripper cannot grip "
     "the leg while holding an object: to carry an object further than the arm reaches, place it on the "
-    "lid drop-off, move, then pick it up from the lid. Call one tool per turn. When the task is done, or "
-    "you cannot proceed, call finish alone with a one-sentence report."
+    "drop-off on the base top, move, then pick it up from there. Call one tool per turn. With no anchor, the last "
+    "step once everything is placed is to back out from the table with move_base(-150), then finish. "
+    "When the task is done, or you cannot proceed, call finish alone with a one-sentence report."
 )
 
 
@@ -87,6 +90,7 @@ class BoxTools(RelocateTools):
     post_distance: float | None = None
     post_side: float = 0.0
     roll_axis: str = "x"
+    any_way: bool = False
     holding: bool = False
     before_jpeg: bytes | None = None
     use_judge: bool = True
@@ -123,6 +127,8 @@ class BoxTools(RelocateTools):
         if self.post_distance is None:
             self.post_distance = settings.get("bar_distance_meters", 0.36)
             self.roll_axis = settings.get("roll_axis") or "x"
+            # Desk scene with casters (no roll_axis setting): the base rolls any way and paddles in two directions.
+            self.any_way = settings.get("anchor") == "desk" and not settings.get("roll_axis")
         return cart, settings
 
     async def _look(self, _arguments) -> tuple[dict, bool]:
@@ -131,14 +137,15 @@ class BoxTools(RelocateTools):
             return {"error": "no object position is available"}, True
         cubes = cart.get("objects_in_arm_frame") or [cart["object_in_arm_frame"]]
         return {
-            "cubes_mm": [{"cube": index, "centre": [round(v * 1000) for v in cube], "on_lid": cube[2] < 0.035 and abs(cube[0]) < 0.15}
+            "cubes_mm": [{"cube": index, "centre": [round(v * 1000) for v in cube], "on_lid": cube[2] < 0.06 and abs(cube[0]) < 0.15}
                          for index, cube in enumerate(cubes)],
             "travel_method": "paddle on the bench top (no anchor)" if settings.get("anchor") == "desk" else "grip the table leg",
             "object_centre_mm": [round(v * 1000) for v in cart["object_in_arm_frame"]],
             "object_edge_mm": round(settings["object_width_meters"] * 1000),
             "lid_drop_off_release_mm": [round(settings["tray_x_meters"] * 1000), round(settings["tray_y_meters"] * 1000), 40],
             "table_leg_mm": [round(self.post_distance * 1000), round(self.post_side * 1000)],
-            "wheels_roll_along": "X, forward and back" if self.roll_axis == "x" else "Y, left and right",
+            "wheels_roll_along": ("any direction (casters)" if self.any_way
+                                  else "X, forward and back" if self.roll_axis == "x" else "Y, left and right"),
             "gripper_holding": self.holding,
             "source": "simulator ground truth for objects; the leg position is the skill's own estimate",
             **({"basket_release_mm": [round(cart["basket_in_arm_frame"][0] * 1000), round(cart["basket_in_arm_frame"][1] * 1000),
@@ -163,7 +170,7 @@ class BoxTools(RelocateTools):
         self._settings()
         point = [float(arguments[name]) / 1000 for name in ("x_mm", "y_mm", "z_mm")]
         cart, settings = self._settings()
-        if settings.get("anchor") == "desk" and self.roll_axis == "y":
+        if settings.get("anchor") == "desk" and (self.roll_axis == "y" or self.any_way):
             # No anchor: paddle along the bench until the nearest cube to this point is within reach.
             def where() -> list[float]:
                 cubes = read_cart()["objects_in_arm_frame"]
@@ -179,9 +186,16 @@ class BoxTools(RelocateTools):
                 now = read_cart()
                 return now["settings"]["desk_edge_meters"] - now["x"]
 
-            report = await paddle.paddle_until(self.worm, track, edge_x=edge_x)
+            if self.any_way:
+                report = await paddle.paddle_to_reach(self.worm, track, edge_x=edge_x)
+            else:
+                report = await paddle.paddle_until(self.worm, track, edge_x=edge_x)
             brief = {key: value for key, value in report.items() if key != "log"}
-            brief["base_travel_mm"] = round(sum((entry.get("true_base_travel_mm") or [0, 0])[1] for entry in report["log"]), 1)
+            if self.any_way:
+                travel = [entry.get("true_base_travel_mm") or [0, 0] for entry in report["log"]]
+                brief["base_travel_mm"] = [round(sum(t[0] for t in travel), 1), round(sum(t[1] for t in travel), 1)]
+            else:
+                brief["base_travel_mm"] = round(sum((entry.get("true_base_travel_mm") or [0, 0])[1] for entry in report["log"]), 1)
             brief["note"] = "position after each stroke came from simulator ground truth, standing in for a camera"
             return brief, not report["within_reach"]
         sideways = self.roll_axis == "y"
@@ -198,7 +212,19 @@ class BoxTools(RelocateTools):
     async def _move(self, arguments) -> tuple[dict, bool]:
         if self.holding:
             return {"error": "the gripper is holding something"}, True
-        report = await self._grip_move(float(arguments["distance_mm"]))
+        distance_mm = float(arguments["distance_mm"])
+        if self.any_way:
+            if distance_mm >= 0:
+                return {"error": "on this base move_base only backs away from the table (negative distance); "
+                                 "use approach to move toward or along it"}, True
+
+            def edge_x() -> float:
+                now = read_cart()
+                return now["settings"]["desk_edge_meters"] - now["x"]
+
+            report = await paddle.paddle_out(self.worm, -distance_mm / 1000, edge_x=edge_x)
+            return report, report["moved_out_mm"] < 0.5 * -distance_mm
+        report = await self._grip_move(distance_mm)
         return report, not report["reached"]
 
     async def _pick(self, arguments) -> tuple[dict, bool]:
