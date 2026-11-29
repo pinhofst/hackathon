@@ -28,6 +28,15 @@ class CartSettings:
     caster_count: int = int(_env("CASTERS", 1))
     caster_half_length_meters: float = _env("CASTER_HALF_LENGTH", 0.24)
     caster_half_width_meters: float = _env("CASTER_HALF_WIDTH", 0.22)
+    # Fixed (non-swivel) wheels roll along one axis of the base and must skid across it:
+    # "x" is the arm's forward axis, "y" its sideways axis, "" means casters that roll any way.
+    # frictionloss_newtons is then the rolling drag and skid_newtons the sideways skid force.
+    roll_axis: str = os.environ.get("WHEELS_ROLL_AXIS", "")
+    skid_newtons: float = _env("SKID", 12.0)
+    # The base's top surface, centred on the wheels: length along X, width along Y.
+    # Zero keeps the laptop stand's top.
+    top_length_meters: float = _env("TOP_LENGTH", 0.0)
+    top_width_meters: float = _env("TOP_WIDTH", 0.0)
     # Stand, belongings and weights on the feet.
     mass_kilograms: float = _env("MASS", 10.0)
     # Casters sit about this far from the yaw axis; scales the yaw resistance.
@@ -59,8 +68,13 @@ class CartSettings:
     basket_y_meters: float = _env("BASKET_Y", 0.0)
     # How far back the overview camera sits; wider scenes need more.
     overview_distance_meters: float = _env("OVERVIEW_DISTANCE", 0.95)
-    object_width_meters: float = 0.03
-    object_height_meters: float = 0.03
+    object_width_meters: float = _env("OBJECT_WIDTH", 0.03)
+    object_height_meters: float = _env("OBJECT_HEIGHT", 0.03)
+    # 1 stands the object on the floor instead of on the desk.
+    object_on_floor: int = int(_env("OBJECT_ON_FLOOR", 0))
+    # "desk" is a desk with a bar across it; "leg" is one table leg ahead of the arm and no desk.
+    anchor: str = os.environ.get("WHEELS_ANCHOR", "desk")
+    leg_width_meters: float = _env("LEG_WIDTH", 0.04)
     # Where fetched things go: a spot on the stand top, in the arm's frame (x, y).
     tray_x_meters: float = 0.0
     tray_y_meters: float = -0.17
@@ -97,17 +111,35 @@ def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
         # Each caster's travel along world X and Y, linearised about zero yaw, as a fixed
         # tendon carrying a quarter of the drag. Good for the yaw angles a stroke produces.
         quarter = settings.frictionloss_newtons / 4
+        along = {"x": (quarter, settings.skid_newtons / 4), "y": (settings.skid_newtons / 4, quarter)}
+        friction_x, friction_y = along.get(settings.roll_axis, (quarter, quarter))
         half_x, half_y = settings.caster_half_length_meters, settings.caster_half_width_meters
         for index, (cx, cy) in enumerate(((half_x, half_y), (half_x, -half_y), (-half_x, half_y), (-half_x, -half_y))):
-            along_x = spec.add_tendon(name=f"caster{index}_x", frictionloss=quarter)
+            along_x = spec.add_tendon(name=f"caster{index}_x", frictionloss=friction_x)
             along_x.wrap_joint("cart_x", 1.0)
             along_x.wrap_joint("cart_yaw", -cy)
-            along_y = spec.add_tendon(name=f"caster{index}_y", frictionloss=quarter)
+            along_y = spec.add_tendon(name=f"caster{index}_y", frictionloss=friction_y)
             along_y.wrap_joint("cart_y", 1.0)
             along_y.wrap_joint("cart_yaw", cx)
     grey, dark = [0.75, 0.75, 0.78, 1], [0.15, 0.15, 0.15, 1]
     box, cylinder = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
     arm_x = settings.arm_offset_meters
+    visual = {"contype": 0, "conaffinity": 0}
+    if settings.top_length_meters > 0:
+        # A wheeled storage box: the lid is the only part that collides; walls are for show.
+        half_l, half_w = settings.top_length_meters / 2, settings.top_width_meters / 2
+        cart.add_geom(name="cart_top", type=box, size=[half_l, half_w, 0.01], pos=[0, 0, top - 0.01],
+                      rgba=[0.8, 0.85, 0.9, 1])
+        cart.add_geom(type=box, size=[half_l - 0.01, half_w - 0.01, (top - 0.06) / 2],
+                      pos=[0, 0, 0.04 + (top - 0.06) / 2], rgba=[0.75, 0.85, 0.95, 0.35], **visual)
+        cart.add_geom(type=cylinder, size=[0.035, 0.0005, 0], rgba=[0.2, 0.6, 0.9, 1],
+                      pos=[arm_x + settings.tray_x_meters, settings.tray_y_meters, top + 0.0005], **visual)
+        for x in (half_l - 0.06, -half_l + 0.06):
+            for y in (half_w - 0.04, -half_w + 0.04):
+                cart.add_geom(type=cylinder, size=[0.02, 0.012, 0], pos=[x, y, 0.02],
+                              quat=[0.7071, 0.7071, 0, 0] if settings.roll_axis != "y" else [0.7071, 0, 0.7071, 0],
+                              rgba=dark, **visual)
+        return cart
     # The top the arm is clamped to; the only part of the stand that collides.
     cart.add_geom(
         name="cart_top",
@@ -116,7 +148,6 @@ def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
         pos=[arm_x - 0.17, 0, top - 0.01],
         rgba=[0.55, 0.4, 0.25, 1],
     )
-    visual = {"contype": 0, "conaffinity": 0}
     cart.add_geom(type=cylinder, size=[0.025, (top - 0.07) / 2, 0],
                   pos=[0, 0, 0.05 + (top - 0.07) / 2], rgba=grey, **visual)
     cart.add_geom(type=box, size=[0.02, 0.28, 0.015], pos=[0.22, 0, 0.06], rgba=grey, **visual)
@@ -135,6 +166,19 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     box = mujoco.mjtGeom.mjGEOM_BOX
     arm_x = settings.arm_offset_meters
     desk_top = settings.top_height_meters + settings.desk_rise_meters
+    if settings.anchor == "leg":
+        # One fixed table leg from the floor to above the arm; the gripper hooks behind it.
+        half = settings.leg_width_meters / 2
+        world.add_geom(name="bar", type=box, size=[half, half, 0.375],
+                       pos=[arm_x + settings.bar_distance_meters, 0, 0.375], rgba=[0.9, 0.3, 0.1, 1])
+        world.add_geom(type=box, size=[0.35, 0.30, 0.012], pos=[arm_x + settings.bar_distance_meters + 0.31, 0.26, 0.762],
+                       rgba=[0.85, 0.82, 0.75, 0.5], contype=0, conaffinity=0)
+        world.add_camera(name="behind", pos=[arm_x - 1.15, 0.0, 1.75], xyaxes=[0, -1, 0, 0.6, 0, 0.8], fovy=55)
+        world.add_camera(name="clip", pos=[0.25, -1.05, 0.75], xyaxes=[1, 0, 0, 0, 0.42, 0.91], fovy=50)
+        for index in range(3):
+            world.add_geom(type=box, size=[0.004, 0.33, 0.0005], pos=[0.30 + 0.1 * index, 0, 0.0005],
+                           rgba=[1.0, 0.85, 0.1, 1], contype=0, conaffinity=0)
+        return
     edge = arm_x + settings.desk_edge_meters
     world.add_geom(name="desk", type=box, size=[0.30, 0.60, 0.015],
                    pos=[edge + 0.30, 0, desk_top - 0.015], rgba=[0.85, 0.82, 0.75, 1])
@@ -176,7 +220,7 @@ def add_object(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     """A light cube on the desk, beyond the arm's reach."""
     if settings.object_distance_meters <= 0:
         return
-    desk_top = settings.top_height_meters + settings.desk_rise_meters
+    desk_top = 0.0 if settings.object_on_floor else settings.top_height_meters + settings.desk_rise_meters
     half_w, half_h = settings.object_width_meters / 2, settings.object_height_meters / 2
     block = spec.worldbody.add_body(
         name="object",
@@ -185,7 +229,7 @@ def add_object(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     )
     block.add_freejoint()
     block.add_geom(name="object", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half_w, half_w, half_h],
-                   mass=0.03, rgba=[0.2, 0.75, 0.3, 1], friction=[1.5, 0.02, 0.0002], condim=4)
+                   mass=0.03 if settings.object_height_meters < 0.05 else 0.08, rgba=[0.2, 0.75, 0.3, 1], friction=[1.5, 0.02, 0.0002], condim=4)
 
 
 class CartMonitor:

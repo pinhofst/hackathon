@@ -1,0 +1,9 @@
+# Simulation profile for the arm on a wheeled box: the stock single-arm fixture, with the
+# surface guard lowered to the floor so the arm may reach below its mounting surface (the lid).
+# The lid itself is then no longer guarded; skills must keep clear of it.
+extends = ["so101-sim-only-no-real-arm", "so101-soft-gripper-camera-assembly"]
+name = "so101-mujoco-box"
+
+[surface_guard]
+surface_height_meters = -0.30
+leeway_meters = 0.01

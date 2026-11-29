@@ -43,6 +43,9 @@ class StrokeGeometry:
     farthest_tool_meters: float = 0.285
     # Shoulder lift taken off the hook pose to clear the bar on the way in and out.
     clearance_lift_radians: float = 0.25
+    # For a tall anchor such as a table leg: come down this far to the side of it (+Y) and
+    # slide in behind it, and leave the same way. 0 swings over a low bar instead.
+    side_entry_meters: float = 0.0
     # Contact check from joint load: dragging the base loads wrist_flex. In simulation its
     # peak is 26 % of rated at 2 N of caster friction and 64 % at 10 N; in free air 5 %.
     engaged_wrist_effort_percent: float = 12.0
@@ -181,37 +184,60 @@ class Inchworm:
                                f"{getattr(outcome, 'reason', None)}")
         return list(outcome.pose.joints)
 
-    async def _approach(self, hook: list[float]) -> str | None:
-        """Gripper closed, rise near the base, swing out above the hook pose, come down onto it."""
+    async def _approach(self, hook: list[float], hook_x: float | None = None) -> str | None:
+        """Gripper closed, rise near the base, swing out above the hook pose, come down onto it.
+
+        With side_entry_meters set (and hook_x given), everything happens to the side of the
+        anchor and the last move slides the fingers in behind it.
+        """
         g = self.geometry
         await self.moving.set_gripper(0.0)
         tucked = await self._hook_joints(g.nearest_tool_meters)
         lift = g.clearance_lift_radians
+        side = g.side_entry_meters if hook_x is not None else 0.0
+        landing = hook
+        if side:
+            preview = await self.arm.preview_pose([hook_x, side, g.hook_height_meters], HOOK)
+            landing = list(preview.outcome.pose.joints)
+            tucked = [landing[0], *tucked[1:]]
         now = list((await self.arm.state()).measured_joints)
         if now[1] < -1.4:
             # Folded at rest the gripper lies against the shoulder. Open the elbow first (the
             # tool rises to about 85 mm), then the wrist: swinging the wrist first sweeps the
             # fingers out low to about 210 mm, into a bar 220 mm ahead.
-            for unfold in ([now[0], max(now[1], -1.74), min(now[2], 1.2), now[3], now[4]],
-                           [now[0], max(now[1], -1.74), min(now[2], 1.2), 0.6, now[4]]):
+            pan = landing[0] if side else now[0]
+            unfolds = [[pan, max(now[1], -1.74), min(now[2], 1.68), now[3], now[4]]] if side else []
+            unfolds += [[pan, max(now[1], -1.74), min(now[2], 1.2), now[3], now[4]],
+                        [pan, max(now[1], -1.74), min(now[2], 1.2), 0.6, now[4]]]
+            for unfold in unfolds:
                 unfolded = await self.moving.move_to_joints(unfold, max_joint_speed=g.transit_joint_speed)
                 if not unfolded.completed:
                     return f"reach (unfold): {unfolded.detail}"
         reach = (
             ("rise", [tucked[0], tucked[1] - lift, *tucked[2:]]),
-            ("swing out", [hook[0], hook[1] - lift, *hook[2:]]),
-            ("descend", hook),
+            ("swing out", [landing[0], landing[1] - lift, *landing[2:]]),
+            ("descend", landing),
         )
         for label, joints in reach:
             moved = await self.moving.move_to_joints(joints, max_joint_speed=g.transit_joint_speed)
             if not moved.completed:
                 return f"reach ({label}): {moved.detail}"
+        if side:
+            slid = await self.moving.move_to_pose([hook_x, 0.0, g.hook_height_meters], HOOK,
+                                                  max_joint_speed=g.drag_joint_speed)
+            if not slid.completed:
+                return f"reach (slide in): {slid.detail}"
         return None
 
     async def _lift_off(self) -> None:
+        g = self.geometry
+        if g.side_entry_meters:
+            x = (await self.arm.state()).tool.position[0]
+            await self.moving.move_to_pose([x, g.side_entry_meters, g.hook_height_meters], HOOK,
+                                           max_joint_speed=g.drag_joint_speed)
         now = (await self.arm.state()).measured_joints
-        lifted = [now[0], now[1] - self.geometry.clearance_lift_radians, *now[2:]]
-        await self.moving.move_to_joints(lifted, max_joint_speed=self.geometry.transit_joint_speed)
+        lifted = [now[0], now[1] - g.clearance_lift_radians, *now[2:]]
+        await self.moving.move_to_joints(lifted, max_joint_speed=g.transit_joint_speed)
 
     async def stroke(self, distance_mm: float) -> StrokeResult:
         """One stroke. Positive pulls the base toward the bar, negative pushes it away."""
@@ -229,7 +255,7 @@ class Inchworm:
         await self.ensure_enabled()
         await self.moving.set_gripper(0.0)
         hook = await self._hook_joints(start_x)
-        if (problem := await self._approach(hook)):
+        if (problem := await self._approach(hook, start_x)):
             result.tripped, result.detail = True, problem
             return result
         steps = max(1, math.ceil(abs(end_x - start_x) / g.step_meters))
