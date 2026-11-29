@@ -142,7 +142,8 @@ def load_key() -> None:
     """Take GEMINI_API_KEY from the untracked .env at the repo root when it is not set."""
     if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
         return
-    env = Path(__file__).resolve().parent.parent / ".env"
+    # GEMINI_ENV_FILE points elsewhere, e.g. from a git worktree that has no .env of its own.
+    env = Path(os.environ.get("GEMINI_ENV_FILE") or Path(__file__).resolve().parent.parent / ".env")
     if env.is_file():
         for line in env.read_text().splitlines():
             name, _, value = line.partition("=")
