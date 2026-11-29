@@ -42,6 +42,25 @@ ground truth; "joint odometry" is what `relocate` reports from the joint state a
   peak effort 54 %; Gemini confirmed from the result and the wrist image. Two Gemini requests.
   Clip: `results/relocate_sim_clip.mp4`.
 
+## Use case: fetch what a fixed base cannot reach
+
+A 30 mm cube sits on the desk 540 mm ahead of the arm base; reach at desk height ends near
+480 mm. `fetch_agent.py` gives Gemini coded skills (`locate_object`, `pick`, `relocate`,
+`place_on_tray`) and it chooses the calls and the numbers. One run at 8 N friction, 7 turns:
+`pick` reported a 74.7 mm shortfall without moving, Gemini called `relocate(90)` (86.3 mm by
+joint odometry, 82.3 mm true), located the cube again, picked it, and placed it 9 mm from the
+tray centre. A separate Gemini call (`judge.py`) confirmed the claim from before and after
+overview images. Clip: `results/fetch_sim_clip.mp4` (2x speed, model thinking time cut).
+
+- Run once so far; repeatability is not measured.
+- `locate_object` returns simulator ground truth. On hardware it needs a pointing model and
+  camera calibration, which this branch does not have.
+- An earlier run that gave Gemini RUA's raw pose tools moved the base correctly but failed the
+  grasp: the fixed finger sits about 5 mm off the tool point and pushed the object aside. That
+  detail now lives in `skills.py`.
+- The architecture is skill calling, not code-as-policy: Gemini picks skills and parameters,
+  Python skills sequence RUA commands, RUA enforces limits at 50 Hz.
+
 ## What the simulation does not cover
 
 - `frictionloss` is a guess at caster drag. Published figures for small casters on smooth hard
@@ -63,8 +82,10 @@ CLIENT="uv run -q --no-project --python 3.12 --with hebbian-rua[gemini]==0.1.8 p
 $CLIENT run_stroke.py 120            # one 120 mm pull, result as JSON
 $CLIENT run_stroke.py 60 -100        # pull 60 mm, then push back 100 mm
 python3 sweep.py && python3 table.py # the friction sweep and the table above
-# Gemini agent (GEMINI_API_KEY from the environment or the untracked ../.env)
+# Gemini agents (GEMINI_API_KEY from the environment or the untracked ../.env)
 $CLIENT relocate_agent.py "Move the base 100 mm toward the bar" --camera sim_wrist
+$CLIENT fetch_agent.py --camera sim_wrist   # the fetch use case, judged at the end
+$CLIENT test_fetch.py 125                   # the same motions without a model
 # Photo of the real stand to scene geometry (one Gemini call)
 eval "$($CLIENT real2sim.py ../photos/stand.jpg)" && ./restart_sim.sh
 ```
@@ -80,5 +101,7 @@ lives in `gemini_config.py`. `RUA_ROOT` points at the RUA checkout (default `~/r
 | `cart.py`, `scene.py`, `run.py` | cart (x, y, yaw with frictionloss and damping), desk, bar, ground truth, recording |
 | `inchworm.py` | one stroke, the contact check from wrist load, `relocate` |
 | `relocate_agent.py` | Gemini agent with tools `relocate`, `observe`, `stop`, `finish` |
+| `skills.py`, `fetch_agent.py`, `test_fetch.py` | coded pick and place, the fetch agent, a no-model test |
+| `judge.py` | separate Gemini call that judges a claim from before and after images |
 | `real2sim.py` | Gemini estimates stand geometry from a photo |
 | `sweep.py`, `table.py`, `results/` | friction sweep, table, clip |

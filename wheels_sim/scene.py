@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 from arm_config import ArmConfig
-from cart import CartSettings, add_cart, add_desk
+from cart import CartSettings, add_cart, add_desk, add_object
 from mujoco_runtime import mujoco
 from settings import MujocoSettings
 from so101_model import simulated_arm_model
@@ -67,6 +67,7 @@ def compile_scene(
     # The arm rides on a wheeled stand instead of standing on the world.
     cart = add_cart(spec, cart_settings)
     add_desk(spec, cart_settings)
+    add_object(spec, cart_settings)
     spec.visual.global_.offwidth = max(spec.visual.global_.offwidth, 1280)
     spec.visual.global_.offheight = max(spec.visual.global_.offheight, 720)
     for arm, config in configs.items():

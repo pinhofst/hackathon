@@ -65,6 +65,10 @@ class RelocateTools(RobotTools):
     wrist_camera: str | None = None
     reports: list[dict] = []
 
+    def configured(self) -> "RelocateTools":
+        """The tool view this agent runs with; subclasses narrow or widen RUA's own tools."""
+        return self
+
     @property
     def tools(self) -> list[RobotToolSpec]:
         kept = [tool for tool in super().tools if tool.name in {"observe", "stop"}]
@@ -141,21 +145,22 @@ async def ask(client, attempts: int = 3, **request):
             await asyncio.sleep(3 * (attempt + 1))
 
 
-async def run(task: str, model: str, cameras: list[str], bar_mm: float, max_turns: int) -> None:
+async def run(task: str, model: str, cameras: list[str], bar_mm: float, max_turns: int,
+              tools_class: type["RelocateTools"] | None = None, instructions: str = INSTRUCTIONS) -> None:
     from google import genai
     from hebbian_rua.client.llm.gemini import GeminiInteractionRobotTools
 
     load_key()
     async with StationClient() as station:
         async with station.holding_lease(task, required_cameras=cameras) as lease:
-            robot = RelocateTools(station, lease, "arm", cameras)
+            robot = (tools_class or RelocateTools)(station, lease, "arm", cameras).configured()
             robot.worm = Inchworm(station, lease, bar_distance_meters=bar_mm / 1000)
             robot.wrist_camera = next((name for name in cameras if "wrist" in name), None)
             await robot.worm.ensure_enabled()
             adapter = GeminiInteractionRobotTools(robot)
             pending = [{"type": "user_input", "content": [{"type": "text", "text": task}]}]
             continuation: dict[str, str] = {}
-            instructions = INSTRUCTIONS + " Robot context: " + json.dumps(await robot.context())
+            instructions = instructions + " Robot context: " + json.dumps(await robot.context())
             async with genai.Client().aio as client:
                 for turn_number in range(1, max_turns + 1):
                     observation = await adapter.observe(wait_for_recovery=True)

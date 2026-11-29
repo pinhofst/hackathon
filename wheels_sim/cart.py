@@ -38,6 +38,14 @@ class CartSettings:
     bar_distance_meters: float = _env("BAR_DISTANCE", 0.25)
     bar_width_meters: float = _env("BAR_WIDTH", 0.02)
     bar_height_meters: float = _env("BAR_HEIGHT", 0.03)
+    # A cube on the desk for the fetch demo, ahead of the arm base; 0 leaves it out.
+    # The arm's reach at desk height ends near 0.48 m.
+    object_distance_meters: float = _env("OBJECT_DISTANCE", 0.54)
+    object_width_meters: float = 0.03
+    object_height_meters: float = 0.03
+    # Where fetched things go: a spot on the stand top, in the arm's frame (x, y).
+    tray_x_meters: float = 0.0
+    tray_y_meters: float = -0.17
 
 
 def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
@@ -70,7 +78,7 @@ def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
     cart.add_geom(
         name="cart_top",
         type=box,
-        size=[0.24, 0.20, 0.01],
+        size=[0.24, 0.23, 0.01],
         pos=[arm_x - 0.17, 0, top - 0.01],
         rgba=[0.55, 0.4, 0.25, 1],
     )
@@ -79,6 +87,8 @@ def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
                   pos=[0, 0, 0.05 + (top - 0.07) / 2], rgba=grey, **visual)
     cart.add_geom(type=box, size=[0.02, 0.28, 0.015], pos=[0.22, 0, 0.06], rgba=grey, **visual)
     cart.add_geom(type=box, size=[0.24, 0.02, 0.015], pos=[0, 0, 0.06], rgba=grey, **visual)
+    cart.add_geom(type=cylinder, size=[0.035, 0.0005, 0], rgba=[0.2, 0.6, 0.9, 1],
+                  pos=[arm_x + settings.tray_x_meters, settings.tray_y_meters, top + 0.0005], **visual)
     for x, y in ((0.22, 0.27), (0.22, -0.27), (-0.22, 0.0), (0.22, 0.0)):
         cart.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.025, 0, 0],
                       pos=[x, y, 0.025], rgba=dark, **visual)
@@ -114,6 +124,21 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     world.add_camera(name="clip", pos=[0.20, -1.15, 1.05], xyaxes=[1, 0, 0, 0, 0.42, 0.91], fovy=50)
 
 
+def add_object(spec: mujoco.MjSpec, settings: CartSettings) -> None:
+    """A light cube on the desk, beyond the arm's reach."""
+    if settings.object_distance_meters <= 0:
+        return
+    desk_top = settings.top_height_meters + settings.desk_rise_meters
+    half_w, half_h = settings.object_width_meters / 2, settings.object_height_meters / 2
+    block = spec.worldbody.add_body(
+        name="object",
+        pos=[settings.arm_offset_meters + settings.object_distance_meters, 0, desk_top + half_h],
+    )
+    block.add_freejoint()
+    block.add_geom(name="object", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half_w, half_w, half_h],
+                   mass=0.03, rgba=[0.2, 0.75, 0.3, 1], friction=[1.5, 0.02, 0.0002], condim=4)
+
+
 class CartMonitor:
     """Ground truth for experiments only: the real stand has no such sensor."""
 
@@ -121,10 +146,18 @@ class CartMonitor:
         self._addresses = [int(model.joint(n).qposadr[0]) for n in ("cart_x", "cart_y", "cart_yaw")]
         self._path = directory / CART_STATE_FILE
         self._settings = asdict(settings)
+        names = [model.body(index).name for index in range(model.nbody)]
+        self._object = model.body("object").id if "object" in names else None
+        self._base = next(model.body(name).id for name in names if name.endswith("base_link"))
 
     def write(self, data: mujoco.MjData) -> None:
         x, y, yaw = (float(data.qpos[a]) for a in self._addresses)
+        state = {"x": x, "y": y, "yaw": yaw, "time": float(data.time), "settings": self._settings}
+        if self._object is not None:
+            # The block in the arm's base frame, which is what RUA calls the world frame.
+            offset = data.xpos[self._object] - data.xpos[self._base]
+            local = data.xmat[self._base].reshape(3, 3).T @ offset
+            state["object_in_arm_frame"] = [round(float(value), 4) for value in local]
         scratch = self._path.with_suffix(".tmp")
-        scratch.write_text(json.dumps(
-            {"x": x, "y": y, "yaw": yaw, "time": float(data.time), "settings": self._settings}))
+        scratch.write_text(json.dumps(state))
         os.replace(scratch, self._path)
