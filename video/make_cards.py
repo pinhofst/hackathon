@@ -1,4 +1,4 @@
-"""Make title/closing cards and caption overlays (PNG) for the rough cut."""
+"""Make title/closing cards and caption overlays (PNG) for the cut. Output: video/png/."""
 import os
 from PIL import Image, ImageDraw, ImageFont
 
@@ -31,61 +31,77 @@ def card(name, lines):
 
 card("title.png", [
     (200, "An arm that moves its own base", f(64, True), WHITE),
-    (300, "One SO-101 on an unpowered wheeled base drags itself", f(34), WHITE),
-    (348, "along fixed objects, then does what a fixed arm cannot.", f(34), WHITE),
+    (300, "One SO-101 on an unpowered wheeled box travels by pushing", f(34), WHITE),
+    (348, "and pulling on the world, then does what a fixed arm cannot.", f(34), WHITE),
     (450, "Gemini 4 chooses the skills.  Plain code does the strokes.", f(30), ACCENT),
     (600, "Simulation: MuJoCo + RUA station", f(26), GREY),
 ])
 
-card("how.png", [
-    (150, "How it works", f(56, True), WHITE),
-    (270, "1.  Gemini 4 picks a coded skill and its numbers, e.g. relocate(90 mm)", f(32), WHITE),
-    (330, "2.  Plain code does the strokes and checks progress from joint load", f(32), WHITE),
-    (370, "     (no further model calls)", f(32), GREY),
-    (430, "3.  A separate Gemini call judges success from before/after images", f(32), WHITE),
-    (560, "About 7 model requests and 60,000 tokens per task", f(30), ACCENT),
+
+def left_card(name, title, rows, foot=None, x=150, y0=260, step=62):
+    im = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(im)
+    centered(d, 140, title, f(56, True), WHITE)
+    y = y0
+    for text, colour in rows:
+        d.text((x, y), text, font=f(32), fill=colour)
+        y += step
+    if foot:
+        centered(d, 590, foot, f(30), ACCENT)
+    im.save(os.path.join(OUT, name))
+
+
+left_card("how.png", "How it works", [
+    ("1.  Gemini 4 picks a coded skill and its target", WHITE),
+    ("2.  Plain code does the strokes and checks progress from joint load", WHITE),
+    ("      (no model calls during a stroke)", GREY),
+    ("3.  A second Gemini call judges success from before/after images", WHITE),
 ])
 
 im = Image.new("RGB", (W, H), BG)
 d = ImageDraw.Draw(im)
-centered(d, 60, "Everything shown is simulation (MuJoCo + RUA station)", f(40, True), WHITE)
+centered(d, 50, "Everything shown is simulation (MuJoCo + RUA station)", f(40, True), WHITE)
 rows = [
-    "Pulls of 105-117 mm per stroke against up to 15 N of caster drag",
-    "Gemini fetch: 2 of 2 on the stand, 1 of 1 on the box",
-    "Sideways travel of 250 mm, within 2 mm of target",
-    "Scripted carry: cube 5 mm from the basket centre",
+    "No anchor: paddled 697 mm along the bench in 4 strokes, 3.6° of yaw",
+    "Collected 3 cubes, 2 out of reach at the start (14 requests, ~248k tokens)",
+    "No coordinates given: gripped the leg first try, pulled 59 mm",
+    "Gripping a table leg: 98 mm for 100 asked, no slip",
+    "Gemini fetch: 2 of 2 on the stand, 2 of 2 on the box",
     "We found no prior work on an arm propelling an unpowered wheeled base",
 ]
-y = 160
+y = 135
 for r in rows:
-    d.text((150, y), "•  " + r, font=f(31), fill=WHITE)
-    y += 60
-centered(d, 490, "Next: the same skills on the real SO-101", f(40, True), ACCENT)
-centered(d, 580, "github.com/pinhofst/hackathon  (branch wheels-sim)", f(34), WHITE)
+    d.text((110, y), "•  " + r, font=f(29), fill=WHITE)
+    y += 52
+centered(d, 470, "Now: testing on the real SO-101", f(40, True), ACCENT)
+centered(d, 525, "(first real attempts have not gripped yet)", f(28), GREY)
+centered(d, 610, "github.com/pinhofst/hackathon  (branch wheels-sim)", f(34), WHITE)
 im.save(os.path.join(OUT, "closing.png"))
 
 
-def overlay(name, top, callout=None):
-    """Transparent full-frame overlay: replaces the top-left caption bar."""
+def overlay(name, top, callout=None, cy=80):
+    """Transparent full-frame overlay that replaces the top-left caption bar."""
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rectangle([10, 8, max(760, 22 + d.textlength(top, font=f(25)) + 14), 56], fill=(0, 0, 0, 255))
+    d.rectangle([10, 8, max(760, 36 + d.textlength(top, font=f(25))), 56], fill=(0, 0, 0, 255))
     d.text((22, 15), top, font=f(25), fill=(255, 255, 255, 255))
     if callout:
         font = f(40, True)
         widths = [d.textlength(t, font=font) for t in callout]
         bw = max(widths) + 60
         x0 = (W - bw) / 2
-        d.rectangle([x0, 90, x0 + bw, 90 + 60 * len(callout) + 30], fill=(0, 0, 0, 200))
+        d.rectangle([x0, cy, x0 + bw, cy + 60 * len(callout) + 30], fill=(0, 0, 0, 200))
         for i, t in enumerate(callout):
-            d.text(((W - widths[i]) / 2, 105 + 60 * i), t, font=font,
+            d.text(((W - widths[i]) / 2, cy + 15 + 60 * i), t, font=font,
                    fill=ACCENT + (255,) if i == 0 else (255, 255, 255, 255))
     im.save(os.path.join(OUT, name))
 
 
-overlay("ov_problem.png", "SIMULATION (MuJoCo + RUA station), first frame held",
-        ["The cube is 75 mm out of reach.", "A fixed arm stops here."])
-overlay("ov_grasp.png", "SIMULATION (MuJoCo + RUA station), 2.5x speed, pauses cut")
-overlay("ov_fetch.png", "SIMULATION (MuJoCo + RUA station), 2.8x speed, pauses cut")
-overlay("ov_carry.png", "SIMULATION (MuJoCo + RUA station), 12x speed, pauses cut")
+SIM = "SIMULATION (MuJoCo + RUA station), "
+overlay("ov_problem.png", SIM + "first frame held",
+        ["The bench is 1.5 m wide.", "A fixed arm covers about 0.6 m."], cy=70)
+overlay("ov_bench.png", SIM + "6.2x speed, pauses cut")
+overlay("ov_servo_fast.png", SIM + "5x speed, pauses cut")
+overlay("ov_servo.png", SIM + "1.8x speed, pauses cut")
+overlay("ov_grasp.png", SIM + "4.7x speed, pauses cut")
 print("ok")

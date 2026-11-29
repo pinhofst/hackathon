@@ -1,10 +1,11 @@
 # Order of the cut. Format: file | seconds | source
 # To swap in real footage: put the new mp4 in this folder and change the file name on its line
 # (any size/fps is fine, rebuild.sh normalises to 1280x720, 25 fps, yuv420p), then run ../rebuild.sh
+# Files in this folder that are not listed here are left over from the first cut and are not used.
 01_title.mp4 | 4.00 | png/title.png (make_cards.py)
-02_problem.mp4 | 4.48 | box_fetch_sim_clip.mp4 first frame held + png/ov_problem.png callout
-03_leg_grasp.mp4 | 11.28 | leg_grasp_sim_clip.mp4 full, 1.25x faster (2.5x real time)
-04_how.mp4 | 4.00 | png/how.png (make_cards.py)
-05_box_fetch.mp4 | 15.08 | box_fetch_sim_clip.mp4 full, 1.4x faster (2.8x real time)
-06_carry.mp4 | 12.28 | carry_sim_clip.mp4 full, 2.4x faster (12x real time)
-07_closing.mp4 | 8.00 | png/closing.png (make_cards.py)
+02_problem.mp4 | 4.48 | bench_gemini_sim_clip.mp4 first frame held + png/ov_problem.png callout
+03_bench_gemini.mp4 | 21.24 | bench_gemini_sim_clip.mp4 full, 1.55x faster (6.2x real time)
+04_servo_grip.mp4 | 9.32 | servo_grip_sim_clip.mp4: 0-18 s at 5x (nudging), 18 s-end at 1.8x (grip and pull)
+05_leg_grasp.mp4 | 6.00 | leg_grasp_sim_clip.mp4 full, 2.35x faster (4.7x real time)
+06_how.mp4 | 4.52 | png/how.png (make_cards.py)
+07_closing.mp4 | 9.00 | png/closing.png (make_cards.py)
