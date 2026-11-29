@@ -5,10 +5,8 @@
 # Other files in this folder that are not listed here are left over from earlier cuts and are not used.
 01_title.mp4 | 3.52 | png/title.png (make_cards.py)
 02_problem.mp4 | 3.48 | bench_gemini_sim_clip.mp4 first frame held + png/ov_problem.png callout
-03_bench_gemini.mp4 | 14.32 | bench_gemini_sim_clip.mp4 full, 2.3x faster (9.2x real time)
-04_desk2d_gemini.mp4 | 7.80 | desk2d_gemini_sim_clip.mp4 full, 4x faster (20x real time) + callout
-04b_desk_over.mp4 | 5.71 | desk_over_sim_clip.mp4 full, 4.1x faster (24.6x real time), scripted + callout
-05_two_arms_gemini.mp4 | 6.50 | two_arms_gemini_sim_clip.mp4 full, 2.29x faster (9.2x real time) + callout
-06_pair.mp4 | 6.52 | pair_sim_clip.mp4 full, 2.8x faster (8.4x real time) + callout
+03_gemini_desk2d.mp4 | 13.00 | desk2d_gemini_sim_clip.mp4 full, 2.4x faster (12x real time) + png/ov_gA.png callout
+04_gemini_two_arms.mp4 | 11.96 | two_arms_gemini_sim_clip.mp4 full, 1.24x faster (5x real time) + png/ov_gB.png callout
+05_gemini_box_fetch.mp4 | 11.96 | box_fetch_sim_clip.mp4 full, 1.76x faster (3.5x real time) + png/ov_gC.png callout
 08_how.mp4 | 4.00 | png/how.png (make_cards.py)
 09_closing.mp4 | 7.52 | png/closing.png (make_cards.py)
