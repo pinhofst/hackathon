@@ -200,10 +200,23 @@ async def main(options) -> None:
     from google import genai
     from hebbian_rua.client.llm.gemini import GeminiInteractionRobotTools
 
-    with open(options.taught) as handle:
-        taught = json.load(handle)
     load_key()
     async with StationClient() as station:
+        if options.taught:
+            with open(options.taught) as handle:
+                taught = json.load(handle)
+        else:
+            # No grasp shown by hand: a rough estimate of the leg's distance straight ahead is enough,
+            # because the push starts short of the leg and stops on joint load. Preview only.
+            carry.TILTS_DEGREES = (60, 50, 70, 40)
+            found, shortfall = await carry._plan(station.arm("arm"), [options.anchor_mm / 1000, 0.0, options.height_mm / 1000],
+                                                 0.0, skills.RETREAT_METERS)
+            if found is None:
+                print(f"refused: a leg {options.anchor_mm:.0f} mm ahead is out of reach by {shortfall:.0f} mm")
+                return
+            pose = (await station.arm("arm").preview_pose(found[1], found[2])).outcome.pose
+            taught = {"position": list(pose.position), "quaternion": list(pose.quaternion)}
+            print("leg estimate (tool mm):", [round(v * 1000) for v in taught["position"]], flush=True)
         robot_name, simulated = await station_kind(station)
         print("station:", json.dumps({"robot": robot_name, "simulated": simulated}), flush=True)
         if not simulated and not options.real:
@@ -255,7 +268,9 @@ async def main(options) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("task")
-    parser.add_argument("--taught", required=True, help="grasp pose file written by real_test.py teach")
+    parser.add_argument("--taught", default=None, help="grasp pose file written by real_test.py teach (optional)")
+    parser.add_argument("--anchor-mm", type=float, default=320.0, help="without --taught: rough distance of the leg straight ahead")
+    parser.add_argument("--height-mm", type=float, default=50.0, help="without --taught: push height above the mounting surface")
     parser.add_argument("--width-mm", type=float, default=50.0, help="leg width along the push direction")
     parser.add_argument("--camera", action="append", default=[], help="camera whose JPEG goes with each stroke result")
     parser.add_argument("--max-turns", type=int, default=8)

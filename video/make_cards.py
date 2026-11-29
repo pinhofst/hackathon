@@ -59,9 +59,8 @@ centered(d, 45, "Everything shown is simulation (MuJoCo + RUA station)", f(40, T
 rows = [
     "No anchor: 697 mm along a bench, 3 cubes collected (Gemini, judge agreed)",
     "Along and into a desk: 347 mm and 125 mm, 3 cubes (Gemini)",
-    "Two arms: base moved 357 mm while holding a cube",
+    "Two arms: base moved +449 mm, cube placed 18 mm from target (Gemini)",
     "Locking pair: 280 mm across open floor in 3 cycles",
-    "No coordinates given: Gemini gripped a table leg first try",
 ]
 y = 130
 for r in rows:
