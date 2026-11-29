@@ -86,21 +86,36 @@ async def _reach_error(arm, waypoint: Waypoint, height: float) -> float:
     return 999.0 if pose is None else pose.position_error_meters * 1000 + math.degrees(pose.orientation_error_radians)
 
 
+async def plan_push(arm, peg_arm: tuple[float, float], arm_in_cart: tuple[float, float], *,
+                    translate: tuple[float, float] = (0.0, 0.0), rotate: float = 0.0,
+                    height: float = 0.05) -> list[Waypoint] | None:
+    """Tool waypoints for one stroke, or None when the arm cannot reach them."""
+    path = peg_path(peg_arm, arm_in_cart, translate=translate, rotate=rotate)
+    for flip in (False, True):
+        candidate = tool_waypoints(path, flip)
+        probes = (candidate[0], candidate[len(candidate) // 2], candidate[-1])
+        # 4 mm of slack: the first waypoint only sets the approach gap ahead of the peg.
+        if max([await _reach_error(arm, w, height) for w in probes]) <= 4.0:
+            return candidate
+    return None
+
+
+def peg_from_tool(tool: tuple[float, float], waypoint: Waypoint, direction: tuple[float, float]) -> tuple[float, float]:
+    """Invert tool_waypoints: where the peg is, given where the tool ended while pushing it."""
+    c = (math.cos(waypoint.jaw_yaw), math.sin(waypoint.jaw_yaw))
+    back = FINGER_HALF_THICKNESS + PEG_HALF_WIDTH
+    return (tool[0] + FIXED_FINGER_OFFSET * c[0] + direction[0] * back,
+            tool[1] + FIXED_FINGER_OFFSET * c[1] + direction[1] * back)
+
+
 async def push_peg(worm: Inchworm, peg_arm: tuple[float, float], arm_in_cart: tuple[float, float], *,
                    translate: tuple[float, float] = (0.0, 0.0), rotate: float = 0.0,
                    height: float = 0.05) -> dict:
     """Plan and run one stroke on a peg. Returns what the joints and (in simulation) the cart did."""
     arm, moving, g = worm.arm, worm.moving, worm.geometry
-    path = peg_path(peg_arm, arm_in_cart, translate=translate, rotate=rotate)
-    plan = None
-    for flip in (False, True):
-        candidate = tool_waypoints(path, flip)
-        worst = max([await _reach_error(arm, w, height) for w in (candidate[0], candidate[len(candidate) // 2], candidate[-1])])
-        if worst <= 2.0:
-            plan = candidate
-            break
+    plan = await plan_push(arm, peg_arm, arm_in_cart, translate=translate, rotate=rotate, height=height)
     if plan is None:
-        return {"planned": False, "detail": f"stroke is out of reach by about {worst:.0f} mm"}
+        return {"planned": False, "detail": "stroke is out of reach"}
     before = read_cart()
     await worm.ensure_enabled()
     await moving.set_gripper(0.0)
@@ -126,6 +141,14 @@ async def push_peg(worm: Inchworm, peg_arm: tuple[float, float], arm_in_cart: tu
                 report.update(tripped=True, detail=moved.detail, stopped_at_waypoint=index)
                 break
     report.update(peak_efforts_percent=monitor.peaks(), peak_lag_radians=round(monitor.peak_lag, 3))
+    # Where the peg ended up in the arm frame, from measured joints: the stroke's own feedback.
+    tool_now = (await arm.state()).tool.position
+    last, before_last = plan[-1], plan[-2]
+    dx, dy = last.tool[0] - before_last.tool[0], last.tool[1] - before_last.tool[1]
+    norm = math.hypot(dx, dy) or 1.0
+    peg_end = peg_from_tool((tool_now[0], tool_now[1]), last, (dx / norm, dy / norm))
+    report.update(peg_end_arm_mm=[round(peg_end[0] * 1000, 1), round(peg_end[1] * 1000, 1)],
+                  engaged=max(monitor.peak[0], monitor.peak[3]) >= 12.0)
     after = read_cart()
     if before and after:
         report.update(true_x_mm=round((after["x"] - before["x"]) * 1000, 1),
@@ -179,3 +202,67 @@ def predict(path: list[tuple[float, float]], arm_in_cart: tuple[float, float],
     return {"x_mm": round((end_centre[0] - start_centre[0]) * 1000, 1),
             "y_mm": round((end_centre[1] - start_centre[1]) * 1000, 1),
             "yaw_degrees": round(math.degrees(yaw), 2)}
+
+
+# --- Tacking: sideways travel from yaw-free strokes -------------------------------------
+
+
+async def travel(worm: Inchworm, pegs: list[tuple[float, float]], arm_in_cart: tuple[float, float],
+                 target: tuple[float, float], *, x_limits: tuple[float, float] = (-0.04, 0.09),
+                 tolerance: float = 0.015, max_strokes: int = 8) -> dict:
+    """Move the stand's caster centre to target (metres, in its starting frame) by strokes
+    along peg-to-centre lines, which do not turn the stand under either friction law.
+
+    pegs are in the same starting frame. After every stroke the stand's position is taken
+    from where the pushed peg ended up in the arm frame (joint state only, no model call),
+    and the next stroke is chosen from there.
+    """
+    position = [0.0, 0.0]
+    log = []
+    reason = "reached the target"
+    for _ in range(max_strokes):
+        error = (target[0] - position[0], target[1] - position[1])
+        if math.hypot(*error) <= tolerance:
+            break
+        candidates = []
+        for peg in pegs:
+            r = (peg[0] - position[0], peg[1] - position[1])
+            distance = math.hypot(*r)
+            if distance < 0.04:
+                continue
+            for sign in (1.0, -1.0):  # pull toward the peg, or push away from it
+                for length in (0.14, 0.11, 0.08, 0.05, 0.03):
+                    step = (sign * r[0] / distance * length, sign * r[1] / distance * length)
+                    after = (position[0] + step[0], position[1] + step[1])
+                    if not x_limits[0] <= after[0] <= x_limits[1]:
+                        continue
+                    gain = math.hypot(*error) - math.hypot(target[0] - after[0], target[1] - after[1])
+                    if gain > 0.008:
+                        candidates.append((gain, peg, step))
+        candidates.sort(key=lambda item: -item[0])
+        chosen = None
+        for gain, peg, step in candidates[:12]:
+            peg_arm = (peg[0] - position[0] - arm_in_cart[0], peg[1] - position[1] - arm_in_cart[1])
+            if await plan_push(worm.arm, peg_arm, arm_in_cart, translate=step) is not None:
+                chosen = (peg, peg_arm, step)
+                break
+        if chosen is None:
+            reason = "no reachable stroke makes progress from here"
+            break
+        peg, peg_arm, step = chosen
+        result = await push_peg(worm, peg_arm, arm_in_cart, translate=step)
+        entry = {"peg_mm": [round(v * 1000) for v in peg], "step_mm": [round(v * 1000, 1) for v in step],
+                 **{k: result.get(k) for k in ("tripped", "engaged", "detail", "peak_efforts_percent",
+                                               "true_x_mm", "true_y_mm", "true_yaw_degrees")}}
+        log.append(entry)
+        if result.get("tripped") or not result.get("engaged"):
+            reason = "stroke tripped" if result.get("tripped") else "no contact felt on the peg"
+            break
+        end = result["peg_end_arm_mm"]
+        position = [peg[0] - arm_in_cart[0] - end[0] / 1000, peg[1] - arm_in_cart[1] - end[1] / 1000]
+        entry["estimated_position_mm"] = [round(v * 1000, 1) for v in position]
+    else:
+        reason = f"stopped after {max_strokes} strokes"
+    return {"target_mm": [round(v * 1000) for v in target],
+            "estimated_position_mm": [round(v * 1000, 1) for v in position],
+            "strokes": len(log), "stopped_because": reason, "log": log}
