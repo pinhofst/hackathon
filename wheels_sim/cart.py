@@ -45,6 +45,10 @@ class CartSettings:
     top_height_meters: float = _env("TOP_HEIGHT", 0.70)
     # Arm base ahead of the stand's post.
     arm_offset_meters: float = _env("ARM_OFFSET", 0.15)
+    # The arm's sideways position on the base and its turn about vertical (degrees, + is left),
+    # for an arm clamped at a corner or on the diagonal.
+    arm_y_meters: float = _env("ARM_Y", 0.0)
+    arm_yaw_degrees: float = _env("ARM_YAW", 0.0)
     # Desk front edge ahead of the arm base, and desk top above the stand top.
     desk_edge_meters: float = _env("DESK_EDGE", 0.22)
     desk_rise_meters: float = _env("DESK_RISE", 0.04)

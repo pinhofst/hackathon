@@ -77,9 +77,10 @@ def compile_scene(
         yaw = 0.0 if base is None else base.yaw_radians
         position = [
             position[0] + cart_settings.arm_offset_meters,
-            position[1],
+            position[1] + cart_settings.arm_y_meters,
             position[2] + cart_settings.top_height_meters,
         ]
+        yaw += math.radians(cart_settings.arm_yaw_degrees)
         frame = cart.add_frame(
             pos=position, quat=[math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)]
         )

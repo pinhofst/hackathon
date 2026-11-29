@@ -341,3 +341,86 @@ async def push_post(arm, moving, tool_at_post: list[float], orientation, approac
                                                "yaw_degrees": round(math.degrees(after["yaw"] - before["yaw"]), 2)}
     await moving.move_to_pose(skills._back(list(here), approach, 0.03), orientation, max_joint_speed=speed)
     return report
+
+
+def _turn_about_vertical(quaternion: list[float], angle: float) -> list[float]:
+    """Rotate a tool quaternion [x, y, z, w] by angle about the vertical axis."""
+    x, y, z, w = quaternion
+    s_, c_ = math.sin(angle / 2), math.cos(angle / 2)
+    return [c_ * x - s_ * y, c_ * y + s_ * x, c_ * z + s_ * w, c_ * w - s_ * z]
+
+
+async def grip_roll(arm, moving, taught: dict, distance_mm: float, *, wheel_angle: float = 0.0,
+                    speed: float = 0.3, effort_limit: float = 60.0) -> dict:
+    """Grip a post from a taught pose and roll the base along its wheels, wherever the post is.
+
+    The base can only roll along its wheels (wheel_angle, radians, in the arm's frame; 0 when
+    the arm faces along them). The post stays put, so in the arm's frame it moves straight back
+    along that line while the gripper turns about it. Pulling straight toward a post that is off
+    to one side fights the wheels and the post slides out of the jaws; this does not.
+    Positive distance moves the base forward along the wheels.
+    """
+    from hebbian_rua.client.contract.station_api import QuaternionOrientation
+
+    start, q0 = list(taught["position"]), list(taught["quaternion"])
+    wheels = (math.cos(wheel_angle), math.sin(wheel_angle))
+    heading0 = math.atan2(start[1], start[0] - carry.PAN_AXIS_X)
+
+    def pose_at(travel: float):
+        tool = [start[0] - wheels[0] * travel, start[1] - wheels[1] * travel, start[2]]
+        turn = math.atan2(tool[1], tool[0] - carry.PAN_AXIS_X) - heading0
+        return tool, QuaternionOrientation(quaternion=_turn_about_vertical(q0, turn))
+
+    report: dict = {"requested_mm": distance_mm, "moved_mm": 0.0,
+                    "verified_by": "joint state: tool travel along the wheels while the gripper still held the post"}
+    approach = approach_of(q0)
+    orientation = QuaternionOrientation(quaternion=q0)
+    end_tool, end_orientation = pose_at(distance_mm / 1000)
+    if await skills._error_mm(arm, end_tool, end_orientation) > 4.0:
+        return {**report, "reached": False, "stopped_because": "the far end of that move is out of reach; ask for a shorter one"}
+    before = read_cart()
+    if (problem := await _unfold(arm, moving, speed)):
+        return {**report, "reached": False, "stopped_because": f"could not leave the rest pose: {problem}"}
+    await moving.set_gripper(1.0)
+    for position in (skills._back(start, approach), start):
+        moved = await moving.move_to_pose(position, orientation, max_joint_speed=speed)
+        if not moved.completed:
+            return {**report, "reached": False, "stopped_because": f"approach stopped: {moved.detail}"}
+    await moving.set_gripper(0.0)
+    if ((await arm.state()).gripper_opening or 0.0) <= HOLDING_OPENING:
+        await moving.set_gripper(1.0)
+        await moving.move_to_pose(skills._back(start, approach), orientation, max_joint_speed=speed)
+        return {**report, "reached": False, "stopped_because": "the gripper closed on nothing: no post there"}
+    gripped = list((await arm.state()).tool.position)
+    steps = max(1, math.ceil(abs(distance_mm) / 1000 / STEP_METERS))
+    reason, peak, last_orientation = "reached the requested distance", 0.0, orientation
+    for index in range(1, steps + 1):
+        tool, last_orientation = pose_at(distance_mm / 1000 * index / steps)
+        moved = await moving.move_to_pose(tool, last_orientation, max_joint_speed=speed)
+        loads = await _loads()
+        peak = max(peak, max(loads.values(), default=0.0))
+        if not moved.completed:
+            reason = f"RUA stopped the move: {moved.detail}"
+            break
+        if max(loads.values(), default=0.0) > effort_limit:
+            worst = max(loads, key=loads.get)
+            reason = f"effort limit: {worst} at {loads[worst]:.0f} % of rated"
+            break
+    state = await arm.state()
+    held = (state.gripper_opening or 0.0) > HOLDING_OPENING
+    here = state.tool.position
+    travel = ((gripped[0] - here[0]) * wheels[0] + (gripped[1] - here[1]) * wheels[1]) * 1000 if held else 0.0
+    if not held:
+        reason = "the post slipped out of the gripper"
+    report.update(moved_mm=round(travel, 1), reached=abs(travel - distance_mm) <= 8.0, stopped_because=reason,
+                  peak_joint_effort_percent=round(peak, 1))
+    after = read_cart()
+    if before and after:
+        report["simulator_ground_truth_mm"] = {"along_wheels": round((after["x"] - before["x"]) * 1000, 1),
+                                               "across": round((after["y"] - before["y"]) * 1000, 1),
+                                               "yaw_degrees": round(math.degrees(after["yaw"] - before["yaw"]), 2)}
+    await moving.set_gripper(1.0)
+    here = list((await arm.state()).tool.position)
+    quaternion = list((await arm.state()).tool.quaternion)
+    await moving.move_to_pose(skills._back(here, approach_of(quaternion)), last_orientation, max_joint_speed=speed)
+    return report

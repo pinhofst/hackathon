@@ -135,6 +135,14 @@ $CLIENT real_test.py grip-pull --real --taught taught_grasp.json            # dr
 $CLIENT real_test.py grip-pull --real --taught taught_grasp.json --execute  # 30 mm pull
 ```
 
+Placement matters more than the skill. On a box with one-way wheels, a grip only works when
+the post is dead ahead of the arm along the wheels and square to it: the claw always points
+straight out from the arm's pan axis, so a square leg off to one side is met corner-on, and
+the pull line no longer matches the wheels. In simulation, with the leg 300 mm ahead and
+150 mm to the side, the claw travelled 60 mm and the box did not move, both pulling straight
+at the leg and rolling along the wheels while turning about it (`grip-pull --taught`, the
+default, and `--toward-post`). The push below still moved the box 26 mm of 37 there.
+
 If the post does not fit the jaws, or the arm meets it corner-on, skip the grasp and push:
 
 ```sh

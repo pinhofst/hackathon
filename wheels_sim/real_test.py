@@ -116,8 +116,13 @@ async def grip_pull_taught(station, lease, options) -> None:
         say("dry run", "nothing moved; add --execute")
         return
     await Inchworm(station, lease).ensure_enabled()
-    report = await grip.grip_relocate(arm, moving, taught["position"][0], options.pull_mm, speed=options.speed,
-                                      effort_limit=options.effort_limit, taught=taught)
+    if options.toward_post:
+        report = await grip.grip_relocate(arm, moving, taught["position"][0], options.pull_mm, speed=options.speed,
+                                          effort_limit=options.effort_limit, taught=taught)
+    else:
+        # Default: roll along the wheels and let the gripper turn about the post.
+        report = await grip.grip_roll(arm, moving, taught, options.pull_mm, speed=options.speed,
+                                      wheel_angle=math.radians(options.wheel_angle_deg), effort_limit=options.effort_limit)
     say("grip-pull", report)
 
 
@@ -244,6 +249,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("step", choices=("state", "limp", "teach", "ready", "push", "grip-pull", "hook-pull"))
     parser.add_argument("--taught", default=None, help="file with a grasp shown by hand (written by teach)")
+    parser.add_argument("--wheel-angle-deg", type=float, default=0.0,
+                        help="direction the wheels roll, in the arm's frame (0 = the arm faces along them, + is to its left)")
+    parser.add_argument("--toward-post", action="store_true",
+                        help="taught grip-pull: pull straight toward the post instead of along the wheels (only for a post dead ahead)")
     parser.add_argument("--real", action="store_true", help="allow a station that is not the simulator")
     parser.add_argument("--execute", action="store_true", help="actually move; without it the step is a dry run")
     parser.add_argument("--anchor-mm", type=float, default=300.0, help="anchor centre ahead of the arm base")
