@@ -58,7 +58,7 @@ d = ImageDraw.Draw(im)
 centered(d, 45, "Everything shown is simulation (MuJoCo + RUA station)", f(40, True), WHITE)
 rows = [
     "No anchor: 697 mm along a bench, 3 cubes collected (Gemini, judge agreed)",
-    "Along and into a desk: 347 mm and 125 mm, 3 cubes (Gemini)",
+    "Raised stand over a desk: 236 mm in, 3 cubes, 267 mm back out (scripted)",
     "Two arms: base moved +449 mm, cube placed 18 mm from target (Gemini)",
     "Locking pair: 187 mm across open floor in 2 cycles (Gemini)",
 ]
@@ -116,4 +116,6 @@ overlay("ov_gD.png", SIM + "4.6x speed, pauses cut",
         ["Scripted: two bases take turns:", "one locks, the arm moves the other"], cy=70, size=34)
 overlay("ov_gE.png", SIM + "3.4x speed, pauses cut",
         ["Gemini: two bases take turns:", "one locks, the arm moves the other"], cy=70, size=34)
+overlay("ov_gF.png", SIM + "10.8x speed, pauses cut",
+        ["Scripted: the raised stand rides over the desk", "and collects three cubes"], cy=70, size=34)
 print("ok")

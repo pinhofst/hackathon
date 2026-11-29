@@ -5,7 +5,7 @@
 # Other files in this folder that are not listed here are left over from earlier cuts and are not used.
 01_title.mp4 | 3.52 | png/title.png (make_cards.py)
 02_problem.mp4 | 3.48 | bench_gemini_sim_clip.mp4 first frame held + png/ov_problem.png callout
-03_gemini_desk2d.mp4 | 13.00 | desk2d_gemini_sim_clip.mp4 full, 2.4x faster (12x real time) + png/ov_gA.png callout
+03_desk_over.mp4 | 13.00 | desk_over_sim_clip.mp4 full, 1.8x faster (10.8x real time) + png/ov_gF.png callout
 04_gemini_two_arms.mp4 | 11.96 | two_arms_gemini_sim_clip.mp4 full, 1.24x faster (5x real time) + png/ov_gB.png callout
 05_pair_gemini.mp4 | 11.96 | pair_gemini_sim_clip.mp4 full, 1.69x faster (3.4x real time) + png/ov_gE.png callout
 08_how.mp4 | 4.00 | png/how.png (make_cards.py)
