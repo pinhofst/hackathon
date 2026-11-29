@@ -213,7 +213,7 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     world.add_geom(name="desk", type=box, size=[0.30, half_width, 0.015],
                    pos=[edge + 0.30, settings.desk_y_meters, desk_top - 0.015], rgba=[0.85, 0.82, 0.75, 1])
     # A camera behind and above a low bench, for the box travelling along it.
-    world.add_camera(name="bench", pos=[arm_x - 0.95, settings.desk_y_meters, 1.05],
+    world.add_camera(name="bench", pos=[arm_x - 0.95, settings.desk_y_meters, desk_top + 0.71],
                      xyaxes=[0, -1, 0, 0.515, 0, 0.857], fovy=62)
     for y in (settings.desk_y_meters + half_width - 0.05, settings.desk_y_meters - half_width + 0.05):
         world.add_geom(type=box, size=[0.02, 0.02, (desk_top - 0.03) / 2],
