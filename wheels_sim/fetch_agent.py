@@ -54,7 +54,7 @@ PLACE = RobotToolSpec(
     parameters_schema=NO_ARGUMENTS,
 )
 TASK = "Bring the green cube from the desk to the tray spot on the stand."
-CLAIM = "The green cube moved from the white desk onto the brown stand top next to the robot arm."
+CLAIM = "The green cube moved from the desk onto the blue circle on the surface the robot arm is mounted on."
 OVERVIEW = "sim_overview"
 INSTRUCTIONS = (
     "You control an SO-101 arm clamped to a laptop stand on casters, in front of a desk. "
