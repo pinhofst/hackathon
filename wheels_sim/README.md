@@ -1,11 +1,41 @@
-# wheels_sim: can the SO-101 move its own wheeled stand?
+# wheels_sim: an arm that moves its own base
 
-Simulation only. A copy of RUA's `examples/mujoco_sim` (v0.1.8) with the arm mounted on a
-passive cart instead of the world, a fixed desk and a fixed bar. The arm hooks its closed
-gripper behind the bar and drags the base toward it (or pushes it away), inchworm style.
-Gemini 4 is the agent: it calls one tool, `relocate(distance_mm)`.
+One SO-101 arm on a base with wheels and no motors (a laptop stand on casters, then a wheeled
+storage box). The arm moves the base itself, then does tasks a fixed arm cannot reach. Gemini
+is the agent: it chooses skills and targets; plain code does the strokes and checks them from
+joint load; a second Gemini call judges the result from before and after images.
 
-## Result
+**Everything below was measured in simulation** (a copy of RUA's `examples/mujoco_sim`, v0.1.8,
+with the arm on a passive cart). On the real arm, the first grip attempts closed on nothing;
+see "First try on the real arm".
+
+## What works, in the order we would show it
+
+| Capability | Result in simulation | Script | Clip in `results/` |
+|---|---|---|---|
+| Travel with no anchor: press the fingertips on the bench and drag | Box rolled 407-425 mm in three strokes | `paddle.py` | `paddle_sim_clip.mp4` |
+| Collect three cubes along a 1.5 m bench (two out of reach) | Gemini: all three on the lid, 697 mm travelled, 14 requests; also scripted | `box_agent.py`, `test_bench.py` | `bench_gemini_sim_clip.mp4` |
+| The model finds its own grasp from camera images, no coordinates | Gripped a table leg on the first attempt, pulled 59 mm, 10 requests | `servo_agent.py` | `servo_grip_sim_clip.mp4` |
+| Grip a table leg and pull or push the base | 98 mm for 100 asked, 152 mm for 150, no slip | `grip.py` | `leg_grasp_sim_clip.mp4` |
+| Fetch a cube that starts out of reach | Gemini: 2 of 2 on the stand, 2 of 2 on the box (by ground truth) | `fetch_agent.py`, `box_agent.py` | `box_leg_fetch_sim_clip.mp4` |
+| Travel sideways on pegs and carry a cube left to right | Gemini: cube 7 mm from the basket, 11 requests | `mobile_agent.py` | `carry_sim_clip.mp4` |
+| Hook a bar and pull | 105-117 mm per stroke up to 15 N of caster drag | `inchworm.py` | `relocate_sim_clip.mp4` |
+
+What does not work: picking from the floor (the object is not lifted), pushing sideways on a
+tall table leg (the reach bumps it), and the left-to-right carry on the box with wheels along
+the table (a pick reported holding when it was not). A light base is shoved by any bump: one
+collision rolled the 5 kg box model 148 mm.
+
+Scenes are shell files to source before `./restart_sim.sh`: `bench_env.sh` (bench collection),
+`servo_env.sh` (table leg at an unmeasured spot), `box_leg_env.sh`, `box_env.sh`, `demo_env.sh`
+(stand with pegs).
+
+## The first study: can it move the base at all?
+
+A 10 kg stand on casters, a fixed desk and a fixed bar. The arm hooks its closed gripper
+behind the bar and drags the base toward it (or pushes it away), inchworm style.
+
+### Result
 
 In simulation the arm moves a 10 kg stand 105-117 mm per stroke for caster friction up to
 15 N, and RUA trips the motion at 20 N. Load is highest on `wrist_flex`; at 15 N it sits at

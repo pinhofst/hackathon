@@ -2,14 +2,17 @@
 
 Hebbian x Gemini Robotics hackathon, Singapore, 29 November 2026.
 
-One SO-101 arm is clamped on a laptop stand with four passive casters and no motors. The arm
-moves its own base by hooking a fixed bar or peg on the desk and dragging the stand, then does a
-task a fixed-base arm could not. Gemini is the agent: it chooses coded skills and their
-parameters; Hebbian's RUA station executes them.
+One SO-101 arm sits on a base with wheels and no motors: first a laptop stand on casters, then a
+wheeled storage box. The arm moves its own base, by gripping a table leg, by pushing on pegs, or
+with no anchor at all by pressing its fingertips on the bench and dragging. Then it does a task a
+fixed-base arm could not. Gemini is the agent: it chooses coded skills and their targets;
+Hebbian's RUA station executes them.
 
-**Everything here is simulation so far (MuJoCo + RUA station v0.1.8). Nothing has run on the real arm.**
+**Everything measured here is simulation (MuJoCo + RUA station v0.1.8). The real arm is being tested; its first grip attempts closed on nothing.**
 
-- Start with [`wheels_sim/README.md`](wheels_sim/README.md): results table, how to run, limits.
-- Clips: [`relocate_sim_clip.mp4`](wheels_sim/results/relocate_sim_clip.mp4) (the arm drags its
-  stand 92 mm), [`fetch_sim_clip.mp4`](wheels_sim/results/fetch_sim_clip.mp4) (Gemini fetches a
-  cube that starts out of reach).
+- Start with [`wheels_sim/README.md`](wheels_sim/README.md): what works, what does not, how to run.
+- A 1-minute rough cut is in [`video/draft_video.mp4`](video/draft_video.mp4).
+- Clips worth a look, in [`wheels_sim/results/`](wheels_sim/results/):
+  `bench_gemini_sim_clip.mp4` (Gemini collects three cubes along a bench with no anchor),
+  `servo_grip_sim_clip.mp4` (Gemini finds and grips a table leg from camera images),
+  `leg_grasp_sim_clip.mp4` (grip a leg, pull and push the box).
