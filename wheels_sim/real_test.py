@@ -137,11 +137,20 @@ async def push(station, lease, options) -> None:
     from hebbian_rua.client.contract.station_api import QuaternionOrientation
 
     arm, moving = station.arm("arm"), lease.arm("arm")
-    if not options.taught:
-        say("push", "needs --taught FILE: show the spot with limp and teach first")
-        return
-    with open(options.taught) as handle:
-        taught = json.load(handle)
+    if options.taught:
+        with open(options.taught) as handle:
+            taught = json.load(handle)
+    else:
+        # No grasp shown by hand: plan the pose for a post straight ahead at --anchor-mm (preview only).
+        carry.TILTS_DEGREES = (60, 50, 70, 40)
+        found, shortfall = await carry._plan(arm, [options.anchor_mm / 1000, 0.0, options.height_mm / 1000], 0.0, skills.RETREAT_METERS)
+        if found is None:
+            say("push", f"a post {options.anchor_mm:.0f} mm ahead is out of reach by {shortfall:.0f} mm")
+            return
+        _, tool, orientation, _ = found
+        pose = (await arm.preview_pose(tool, orientation)).outcome.pose
+        taught = {"position": list(pose.position), "quaternion": list(pose.quaternion)}
+        say("planned from measurement", {"post_centre_ahead_mm": options.anchor_mm, "height_mm": options.height_mm})
     approach = grip.approach_of(taught["quaternion"])
     say("plan", {"post_at_tool_mm": [round(v * 1000) for v in taught["position"]], "post_width_mm": options.width_mm,
                  "push_mm": options.pull_mm, "note": "the claw closes first, then touches the near face and extends"})
