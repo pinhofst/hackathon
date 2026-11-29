@@ -111,7 +111,7 @@ REACH_AHEAD = 0.40        # a pick is comfortable up to here
 
 
 async def paddle_to_reach(worm: Inchworm, where, *, edge_x, within: float = 0.11, max_strokes: int = 10,
-                          grip_guess: float = 0.6, press: float = 0.008) -> dict:
+                          grip_guess: float = 0.6, press: float = 0.008, surface_z: float = 0.04) -> dict:
     """Bring a target within reach by paddling along the table and into it; for a base that rolls any way.
 
     Sideways first, until the target is nearly straight ahead; then toward the table until it is
@@ -139,7 +139,7 @@ async def paddle_to_reach(worm: Inchworm, where, *, edge_x, within: float = 0.11
             start, stroke, label = (FAR_TILTED_X, 0.0), (-length, 0.0), "into"
         else:
             break
-        result = await paddle(worm, start, stroke, press=press, tilt_degrees=0.0 if label == "along" else INTO_TILT_DEGREES)
+        result = await paddle(worm, start, stroke, press=press, surface_z=surface_z, tilt_degrees=0.0 if label == "along" else INTO_TILT_DEGREES)
         log.append({"direction": label, **{key: result.get(key) for key in ("tripped", "detail", "tool_travel_mm", "true_base_travel_mm", "true_yaw_degrees")}})
         if result.get("tripped") and len([entry for entry in log if entry["tripped"]]) >= 2:
             reason = f"strokes were stopped: {result.get('detail')}"
@@ -154,15 +154,17 @@ async def paddle_to_reach(worm: Inchworm, where, *, edge_x, within: float = 0.11
             "stopped_because": reason if reached or reason != "target within reach" else "ran out of useful strokes", "log": log}
 
 
-async def paddle_out(worm: Inchworm, distance: float, *, edge_x, press: float = 0.008, max_strokes: int = 4) -> dict:
+async def paddle_out(worm: Inchworm, distance: float, *, edge_x, press: float = 0.008, max_strokes: int = 4,
+                     surface_z: float = 0.04, min_start_x: float = 0.0) -> dict:
     """Push the base back out from the table by about distance metres, pressing and pushing the fingertips forward."""
     before, done, strokes = read_cart(), 0.0, 0
     while done < distance - 0.015 and strokes < max_strokes:
-        start_x = edge_x() + 0.035
+        # min_start_x keeps the fingertips clear of the stand's own top when it overhangs the desk.
+        start_x = max(edge_x() + 0.035, min_start_x)
         length = min(0.09, FAR_TOOL_X - start_x, (distance - done) / 0.6)
         if length < 0.02:
             break
-        result = await paddle(worm, (start_x, 0.0), (length, 0.0), press=press)
+        result = await paddle(worm, (start_x, 0.0), (length, 0.0), press=press, surface_z=surface_z)
         strokes += 1
         now = read_cart()
         done = (before["x"] - now["x"]) if before and now else done + length * 0.6

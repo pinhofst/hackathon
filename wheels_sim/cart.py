@@ -45,6 +45,10 @@ class CartSettings:
     top_height_meters: float = _env("TOP_HEIGHT", 0.70)
     # Arm base ahead of the stand's post.
     arm_offset_meters: float = _env("ARM_OFFSET", 0.15)
+    # Where the stand's (visual-only) post stands, along X from the casters' centre. Zero is the
+    # centre; "back" puts it at the back edge of the top, behind the arm, for a C-shaped stand
+    # whose top overhangs a desk while its feet run under it.
+    post_x: str = os.environ.get("WHEELS_POST_X", "0")
     # The arm's sideways position on the base and its turn about vertical (degrees, + is left),
     # for an arm clamped at a corner or on the diagonal.
     arm_y_meters: float = _env("ARM_Y", 0.0)
@@ -207,13 +211,15 @@ def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
         pos=[arm_x - 0.17, 0, top - 0.01],
         rgba=[0.55, 0.4, 0.25, 1],
     )
+    post = arm_x - 0.17 - 0.24 + 0.03 if settings.post_x == "back" else float(settings.post_x)
     cart.add_geom(type=cylinder, size=[0.025, (top - 0.07) / 2, 0],
-                  pos=[0, 0, 0.05 + (top - 0.07) / 2], rgba=grey, **visual)
+                  pos=[post, 0, 0.05 + (top - 0.07) / 2], rgba=grey, **visual)
     cart.add_geom(type=box, size=[0.02, 0.28, 0.015], pos=[0.22, 0, 0.06], rgba=grey, **visual)
-    cart.add_geom(type=box, size=[0.24, 0.02, 0.015], pos=[0, 0, 0.06], rgba=grey, **visual)
+    back = min(post, -0.24)
+    cart.add_geom(type=box, size=[(0.24 - back) / 2, 0.02, 0.015], pos=[(0.24 + back) / 2, 0, 0.06], rgba=grey, **visual)
     cart.add_geom(type=cylinder, size=[0.035, 0.0005, 0], rgba=[0.2, 0.6, 0.9, 1],
                   pos=[arm_x + settings.tray_x_meters, settings.tray_y_meters, top + 0.0005], **visual)
-    for x, y in ((0.22, 0.27), (0.22, -0.27), (-0.22, 0.0), (0.22, 0.0)):
+    for x, y in ((0.22, 0.27), (0.22, -0.27), (min(-0.22, post), 0.0), (0.22, 0.0)):
         cart.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.025, 0, 0],
                       pos=[x, y, 0.025], rgba=dark, **visual)
     return cart
