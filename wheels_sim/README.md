@@ -52,7 +52,9 @@ joint odometry, 82.3 mm true), located the cube again, picked it, and placed it 
 tray centre. A separate Gemini call (`judge.py`) confirmed the claim from before and after
 overview images. Clip: `results/fetch_sim_clip.mp4` (2x speed, model thinking time cut).
 
-- Run once so far; repeatability is not measured.
+- Two runs, both successful: the one above, and one at 12 N friction (`relocate(85)`, 78.2 mm
+  by joint odometry, 74.8 mm true, peak effort 73 %, cube 10 mm from the tray centre, judge
+  agreed). Two runs is not a success rate.
 - `locate_object` returns simulator ground truth. On hardware it needs a pointing model and
   camera calibration, which this branch does not have.
 - An earlier run that gave Gemini RUA's raw pose tools moved the base correctly but failed the
