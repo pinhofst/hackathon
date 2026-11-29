@@ -1,0 +1,15 @@
+cube 0: travel {"strokes": 0, "along_strokes": 0, "into_strokes": 0, "target_now_mm": [330, 0, -30], "within_reach": true, "stopped_because": "target within reach"}
+cube 0: pick {"reachable": true, "holding": true, "gripper_opening": 0.18, "gripper_close": "completed", "tilt_degrees": 20}
+cube 0: place {"reachable": true, "released": true, "was_holding_at_release": true, "tilt_degrees": 20}
+cube 1: travel {"strokes": 4, "along_strokes": 2, "into_strokes": 2, "target_now_mm": [329, 49, -30], "within_reach": true, "stopped_because": "target within reach"}
+cube 1: pick {"reachable": true, "holding": true, "gripper_opening": 0.202, "gripper_close": "completed", "tilt_degrees": 20}
+cube 1: place {"reachable": true, "released": true, "was_holding_at_release": true, "tilt_degrees": 20}
+cube 2: travel {"strokes": 3, "along_strokes": 0, "into_strokes": 3, "target_now_mm": [389, -11, -30], "within_reach": true, "stopped_because": "target within reach"}
+cube 2: pick {"reachable": true, "holding": true, "gripper_opening": 0.184, "gripper_close": "completed", "tilt_degrees": 30}
+cube 2: place {"reachable": true, "released": true, "was_holding_at_release": true, "tilt_degrees": 20}
+before backing out: base x mm 236.3 y 368.1
+deepest travel into the desk mm 236.2
+back out {"strokes": 3, "moved_out_mm": 268.6}
+FINAL cubes (on the stand is z about 0.015 or 0.045): [[0.0358, -0.1759, 0.0149], [0.404, -0.2316, -0.0301], [0.3872, -0.165, -0.0301]]
+deepest into desk mm 236.2
+base x mm -32.3 y 331.5 yaw deg 8.28

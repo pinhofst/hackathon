@@ -187,7 +187,8 @@ class BoxTools(RelocateTools):
                 return now["settings"]["desk_edge_meters"] - now["x"]
 
             if self.any_way:
-                report = await paddle.paddle_to_reach(self.worm, track, edge_x=edge_x)
+                report = await paddle.paddle_to_reach(self.worm, track, edge_x=edge_x,
+                                                      surface_z=read_cart()["settings"]["desk_rise_meters"])
             else:
                 report = await paddle.paddle_until(self.worm, track, edge_x=edge_x)
             brief = {key: value for key, value in report.items() if key != "log"}
@@ -222,7 +223,10 @@ class BoxTools(RelocateTools):
                 now = read_cart()
                 return now["settings"]["desk_edge_meters"] - now["x"]
 
-            report = await paddle.paddle_out(self.worm, -distance_mm / 1000, edge_x=edge_x)
+            desk_z = read_cart()["settings"]["desk_rise_meters"]
+            # A desk below the stand top: keep the fingertips clear of the overhanging top.
+            over = {"min_start_x": 0.13, "max_strokes": 7} if desk_z < 0 else {}
+            report = await paddle.paddle_out(self.worm, -distance_mm / 1000, edge_x=edge_x, surface_z=desk_z, **over)
             return report, report["moved_out_mm"] < 0.5 * -distance_mm
         report = await self._grip_move(distance_mm)
         return report, not report["reached"]
