@@ -47,6 +47,9 @@ class StrokeGeometry:
     # peak is 26 % of rated at 2 N of caster friction and 64 % at 10 N; in free air 5 %.
     engaged_wrist_effort_percent: float = 12.0
     step_meters: float = 0.015
+    # Effort guard: stop a stroke once any joint passes this load (percent of rated). The
+    # simulator caps load at 79 %; RUA's own lag trip comes later, near the cap.
+    effort_limit_percent: float = 60.0
     drag_joint_speed: float = 0.4
     transit_joint_speed: float = 0.6
 
@@ -59,6 +62,8 @@ class StrokeResult:
     odometry_mm: float = 0.0
     engaged: bool = False
     tripped: bool = False
+    # The effort guard stopped the stroke early (a joint passed the effort limit).
+    effort_limited: bool = False
     detail: str | None = None
     steps_completed: int = 0
     peak_efforts_percent: dict[str, float] = field(default_factory=dict)
@@ -130,13 +135,16 @@ class LoadMonitor:
 class Inchworm:
     def __init__(self, station, lease, arm_name: str = "arm", *,
                  bar_distance_meters: float = 0.25,
-                 geometry: StrokeGeometry = StrokeGeometry()) -> None:
+                 geometry: StrokeGeometry = StrokeGeometry(),
+                 effort_limit_percent: float | None = None) -> None:
         self.station = station
         self.arm = station.arm(arm_name)
         self.moving = lease.arm(arm_name)
         self.geometry = geometry
         # Believed distance from the arm base to the bar centre; updated after every stroke.
         self.bar_distance = bar_distance_meters
+        self.effort_limit = (geometry.effort_limit_percent if effort_limit_percent is None
+                             else effort_limit_percent)
 
     def _start(self, direction: str) -> tuple[float, float, float]:
         """Tool X where the fingers meet the bar, where the descent lands, and the travel sign."""
@@ -224,6 +232,18 @@ class Inchworm:
                     result.tripped, result.detail = True, moved.detail
                     break
                 result.steps_completed = index
+                # Effort guard: the monitor's peaks since the drag began plus a fresh sample.
+                now_efforts = (await asyncio.to_thread(read_raw_state)).get(
+                    "measured_joint_efforts") or []
+                loads = [max(peak, abs(now)) for peak, now in
+                         zip(monitor.peak, list(now_efforts[: len(JOINTS)]) + [0.0] * len(JOINTS))]
+                worst = max(range(len(JOINTS)), key=lambda k: loads[k])
+                if loads[worst] > self.effort_limit:
+                    result.effort_limited = True
+                    result.detail = (f"effort limit: {JOINTS[worst]} reached {loads[worst]:.0f} % "
+                                     f"of rated (limit {self.effort_limit:.0f} %) after step "
+                                     f"{index} of {steps}; stroke stopped")
+                    break
         result.peak_efforts_percent = monitor.peaks()
         result.mean_drag_efforts_percent = monitor.means()
         result.peak_lag_radians = round(monitor.peak_lag, 3)
@@ -241,7 +261,7 @@ class Inchworm:
         if not result.tripped:
             if result.engaged:
                 self.bar_distance = measured_x + sign * g.contact_offset_meters
-            else:
+            elif not result.effort_limited:
                 result.detail = "No drag was felt on the wrist: the fingers did not catch the bar"
             result.bar_distance_after_mm = round(self.bar_distance * 1000, 1)
             now = (await self.arm.state()).measured_joints
@@ -329,8 +349,13 @@ def as_dict(result: StrokeResult) -> dict:
 
 
 async def relocate(worm: Inchworm, distance_mm: float, *, max_stroke_mm: float = 70.0,
-                   max_strokes: int = 5, tolerance_mm: float = 8.0) -> dict:
+                   max_strokes: int = 5, tolerance_mm: float = 8.0,
+                   first_stroke_mm: float | None = 30.0) -> dict:
     """Repeat strokes until the base has moved distance_mm (positive: toward the bar).
+
+    The first stroke is only first_stroke_mm long (None: no short first stroke): a probe
+    that must engage the bar and stay under the effort limit before longer strokes follow.
+    The effort guard stops a stroke past worm.effort_limit and relocate does not retry.
 
     Progress is checked after every stroke from the joint state: the tool's measured travel
     in the base frame while the wrist load shows the fingers were dragging on the bar.
@@ -348,13 +373,20 @@ async def relocate(worm: Inchworm, distance_mm: float, *, max_stroke_mm: float =
             reason = (f"the bar, now about {worm.bar_distance * 1000:.0f} mm ahead, is outside "
                       f"the {direction} window; a new anchor is needed to go further")
             break
-        stroke = await worm.stroke(sign * min(remaining, max_stroke_mm, available))
+        length = min(remaining, max_stroke_mm, available)
+        if not strokes and first_stroke_mm:
+            length = min(length, first_stroke_mm)
+        stroke = await worm.stroke(sign * length)
         strokes.append(as_dict(stroke))
         moved += stroke.odometry_mm
         remaining -= stroke.odometry_mm
         true_travel += stroke.true_travel_mm or 0.0
         if stroke.tripped:
             reason = f"RUA stopped the motion (base too heavy or blocked): {stroke.detail}"
+            break
+        if stroke.effort_limited:
+            # Not retried: the next stroke would load the same joint the same way.
+            reason = stroke.detail
             break
         if not stroke.engaged:
             reason = "no drag felt on the wrist: the fingers missed or slipped off the bar"
@@ -367,6 +399,8 @@ async def relocate(worm: Inchworm, distance_mm: float, *, max_stroke_mm: float =
         "stopped_because": reason,
         "strokes": len(strokes),
         "bar_distance_mm": round(worm.bar_distance * 1000, 1),
+        "effort_limit_percent": worm.effort_limit,
+        "first_stroke_mm": first_stroke_mm,
         "peak_joint_effort_percent": max(
             (max(s["peak_efforts_percent"].values(), default=0.0) for s in strokes), default=0.0),
         "stroke_details": strokes,
