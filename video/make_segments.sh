@@ -38,3 +38,6 @@ card how.png 4 08_how.mp4
 card closing.png 7.5 09_closing.mp4
 
 for f in "$S"/0[1-9]_*.mp4; do printf '%s %s\n' "$(basename "$f")" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")"; done
+
+# 05 locking pair (current cut): whole 18.28 s clip into a 12 s slot
+speed pair_sim_clip.mp4 1.528 ov_gD.png 05_pair_lock.mp4

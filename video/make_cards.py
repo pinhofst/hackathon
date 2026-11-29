@@ -112,4 +112,6 @@ overlay("ov_gB.png", SIM + "5x speed, pauses cut",
         ["Gemini: one arm holds the cube", "while the other moves the base"], cy=70, size=34)
 overlay("ov_gC.png", SIM + "3.5x speed, pauses cut",
         ["Gemini: pulls the wheeled box to the table,", "then fetches the cube"], cy=70, size=34)
+overlay("ov_gD.png", SIM + "4.6x speed, pauses cut",
+        ["Scripted: two bases take turns:", "one locks, the arm moves the other"], cy=70, size=34)
 print("ok")

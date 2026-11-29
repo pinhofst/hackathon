@@ -209,8 +209,10 @@ async def main(options) -> None:
             # No grasp shown by hand: a rough estimate of the leg's distance straight ahead is enough,
             # because the push starts short of the leg and stops on joint load. Preview only.
             carry.TILTS_DEGREES = (60, 50, 70, 40)
-            found, shortfall = await carry._plan(station.arm("arm"), [options.anchor_mm / 1000, 0.0, options.height_mm / 1000],
-                                                 0.0, skills.RETREAT_METERS)
+            reach = options.anchor_mm / 1000 - carry.PAN_AXIS_X
+            bearing = math.radians(options.bearing_deg)
+            found, shortfall = await carry._plan(station.arm("arm"), [carry.PAN_AXIS_X + reach * math.cos(bearing), reach * math.sin(bearing),
+                                                                      options.height_mm / 1000], 0.0, skills.RETREAT_METERS)
             if found is None:
                 print(f"refused: a leg {options.anchor_mm:.0f} mm ahead is out of reach by {shortfall:.0f} mm")
                 return
@@ -271,6 +273,7 @@ if __name__ == "__main__":
     parser.add_argument("--taught", default=None, help="grasp pose file written by real_test.py teach (optional)")
     parser.add_argument("--anchor-mm", type=float, default=320.0, help="without --taught: rough distance of the leg straight ahead")
     parser.add_argument("--height-mm", type=float, default=50.0, help="without --taught: push height above the mounting surface")
+    parser.add_argument("--bearing-deg", type=float, default=0.0, help="without --taught: direction of the leg, degrees to the arm's left (0 = straight ahead)")
     parser.add_argument("--width-mm", type=float, default=50.0, help="leg width along the push direction")
     parser.add_argument("--camera", action="append", default=[], help="camera whose JPEG goes with each stroke result")
     parser.add_argument("--max-turns", type=int, default=8)
