@@ -177,3 +177,82 @@ async def pick_clear(arm, moving, tucked: list[float], target: list[float], widt
     # tilts and brushes the surface, which is enough to push a light base away.
     opening = min(1.0, max(0.3, (width * 1000 + 6) / 70))
     return {"reachable": True, **await skills.pick(arm, moving, plan, opening)}
+
+
+def _post_from_tool(tool: tuple[float, float], width: float) -> tuple[float, float]:
+    """Invert carry._pose: where the gripped post's centre is, given the tool point."""
+    side = width / 2 + skills.FINGER_CLEARANCE_METERS - skills.FIXED_FINGER_OFFSET_METERS
+    heading = math.atan2(tool[1], tool[0] - carry.PAN_AXIS_X)
+    return (tool[0] + math.sin(heading) * side, tool[1] - math.cos(heading) * side)
+
+
+async def grip_slide(arm, moving, post: tuple[float, float], distance_mm: float, *, width: float = 0.04,
+                     height: float = 0.06, speed: float = 0.3, effort_limit: float = 60.0) -> dict:
+    """Grip a post ahead and roll the base sideways past it: for wheels that run along the arm's Y.
+
+    Positive moves the base to the arm's left. The post stays put, so in the arm's frame it
+    moves the other way; the gripper is re-posed around it at every step, turning about the
+    post as it goes, because a five-joint arm cannot slide sideways and keep its direction.
+    """
+    report: dict = {"requested_mm": distance_mm, "moved_mm": 0.0,
+                    "verified_by": "joint state: where the gripped post is in the arm frame"}
+    saved, carry.TILTS_DEGREES = carry.TILTS_DEGREES, GRIP_TILTS_DEGREES
+    try:
+        found, shortfall = await carry._plan(arm, [post[0], post[1], height], width, skills.RETREAT_METERS)
+    finally:
+        carry.TILTS_DEGREES = saved
+    if found is None:
+        return {**report, "reached": False, "stopped_because": f"the post is out of reach by {shortfall:.0f} mm"}
+    tilt, tool, orientation, approach = found
+
+    def pose_at(travel: float):
+        return carry._pose([post[0], post[1] - travel, height], width, tilt)
+
+    end_tool, end_orientation, _ = pose_at(distance_mm / 1000)
+    if await skills._error_mm(arm, end_tool, end_orientation) > 3.0:
+        return {**report, "reached": False,
+                "stopped_because": "the far end of that slide is out of reach; ask for a shorter move"}
+    before = read_cart()
+    if (problem := await _unfold(arm, moving, speed)):
+        return {**report, "reached": False, "stopped_because": f"could not leave the rest pose: {problem}"}
+    await moving.set_gripper(1.0)
+    for position in (skills._back(tool, approach), tool):
+        moved = await moving.move_to_pose(position, orientation, max_joint_speed=speed)
+        if not moved.completed:
+            return {**report, "reached": False, "stopped_because": f"approach stopped: {moved.detail}"}
+    await moving.set_gripper(0.0)
+    if ((await arm.state()).gripper_opening or 0.0) <= HOLDING_OPENING:
+        await moving.set_gripper(1.0)
+        return {**report, "reached": False, "stopped_because": "the gripper closed on nothing: no post there"}
+    steps = max(1, math.ceil(abs(distance_mm) / 1000 / STEP_METERS))
+    reason, peak, last_approach, last_orientation = "reached the requested distance", 0.0, approach, orientation
+    for index in range(1, steps + 1):
+        step_tool, last_orientation, last_approach = pose_at(distance_mm / 1000 * index / steps)
+        moved = await moving.move_to_pose(step_tool, last_orientation, max_joint_speed=speed)
+        loads = await _loads()
+        peak = max(peak, max(loads.values(), default=0.0))
+        if not moved.completed:
+            reason = f"RUA stopped the move: {moved.detail}"
+            break
+        if max(loads.values(), default=0.0) > effort_limit:
+            worst = max(loads, key=loads.get)
+            reason = f"effort limit: {worst} at {loads[worst]:.0f} % of rated"
+            break
+    state = await arm.state()
+    held = (state.gripper_opening or 0.0) > HOLDING_OPENING
+    post_now = _post_from_tool((state.tool.position[0], state.tool.position[1]), width)
+    travel = (post[1] - post_now[1]) * 1000 if held else 0.0
+    if not held:
+        reason = "the post slipped out of the gripper"
+    report.update(moved_mm=round(travel, 1), post_now_mm=[round(post_now[0] * 1000, 1), round(post_now[1] * 1000, 1)],
+                  reached=abs(travel - distance_mm) <= 8.0, stopped_because=reason,
+                  peak_joint_effort_percent=round(peak, 1), tilt_degrees=tilt)
+    after = read_cart()
+    if before and after:
+        report["simulator_ground_truth_mm"] = {"sideways": round((after["y"] - before["y"]) * 1000, 1),
+                                               "fore_aft": round((after["x"] - before["x"]) * 1000, 1),
+                                               "yaw_degrees": round(math.degrees(after["yaw"] - before["yaw"]), 2)}
+    await moving.set_gripper(1.0)
+    here = list((await arm.state()).tool.position)
+    await moving.move_to_pose(skills._back(here, last_approach), last_orientation, max_joint_speed=speed)
+    return report
