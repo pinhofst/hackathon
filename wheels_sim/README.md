@@ -118,6 +118,21 @@ Before the first `--execute`: wheels roll along the arm's forward axis, the anch
 move when pushed by hand, nothing else is within 50 cm of the arm, and someone has a hand on
 the power switch. Speeds default to 0.3 rad/s and a pull stops when any joint passes 60 % load.
 
+## Letting the model find the grasp
+
+`servo_agent.py` gives Gemini no coordinates at all: it gets the wrist camera and an outside
+camera every turn, and relative tools only (`move_gripper`, `try_grip`, `pull`, `release`).
+`try_grip` reports whether the gripper closed on something, so a miss is information. In
+simulation, with a table leg 340 mm ahead and 45 mm to the left that it was not told about,
+Gemini nudged six times, gripped on the first attempt and pulled 59.4 mm. It took 10 requests
+and 270,862 tokens (two images a turn), and the gripper bumped the leg on the way in, pushing
+the light box back about 46 mm before the pull. Clip: `results/servo_grip_sim_clip.mp4`.
+
+```sh
+$CLIENT servo_agent.py "Grip the table leg and pull the box 60 mm toward it, then release." \
+    --camera <wrist camera name> --camera <outside camera name>
+```
+
 ## Using the skills in another harness
 
 The skills are plain async functions over the RUA Python SDK; they need `hebbian-rua==0.1.8`
