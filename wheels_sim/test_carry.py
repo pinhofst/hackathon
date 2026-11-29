@@ -41,7 +41,7 @@ async def main(left: float, right: float) -> None:
             cube = read_cart()["object_in_arm_frame"]
             print("cube on tray", cube, "pick", json.dumps(await carry.pick_at(arm, moving, cube)), flush=True)
             basket = read_cart()["basket_in_arm_frame"]
-            print("basket", basket, "place", json.dumps(await carry.place_at(arm, moving, [basket[0], basket[1], basket[2] + 0.05])), flush=True)
+            print("basket", basket, "place", json.dumps(await carry.place_at(arm, moving, [basket[0], basket[1], basket[2] + 0.03])), flush=True)
             await asyncio.sleep(1.0)
             cart = read_cart()
             print("FINAL cube", cart["object_in_arm_frame"], "basket", cart["basket_in_arm_frame"],

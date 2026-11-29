@@ -207,7 +207,7 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
                        pos=[arm_x + settings.basket_x_meters, settings.basket_y_meters, desk_top + 0.001],
                        rgba=[0.2, 0.6, 0.9, 1])
     # A camera behind the stand looking at the desk, for sideways travel.
-    world.add_camera(name="behind", pos=[arm_x - 1.15, 0.0, 1.75], xyaxes=[0, -1, 0, 0.6, 0, 0.8], fovy=55)
+    world.add_camera(name="behind", pos=[arm_x - 0.62, 0.0, 1.52], xyaxes=[0, -1, 0, 0.64, 0, 0.77], fovy=52)
     # Floor marks every 100 mm ahead of the stand's front foot, to read travel off the clip.
     for index in range(3):
         world.add_geom(type=box, size=[0.004, 0.33, 0.0005], pos=[0.245 + 0.1 * index, 0, 0.0005],
