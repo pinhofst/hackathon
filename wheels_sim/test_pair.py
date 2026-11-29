@@ -102,49 +102,63 @@ class Holder:
         await self.moving.move_to_pose(skills._back(here, self.approach), self.orientation, max_joint_speed=self.speed)
 
 
-async def main(cycles: int, stroke_mm: float) -> None:
+async def gait(holder: Holder, cycles: int, stroke_mm: float = 100.0, release: bool = True) -> dict:
+    """Grip B's post (if not already holding) and run the locking-pair gait; ground truth in the result."""
     cart = read_cart() or {}
-    settings = cart.get("settings", {})
     if "partner_x" not in cart:
-        raise SystemExit("no partner in this scene: start the simulator with WHEELS_PARTNER=1")
-    post = settings.get("bar_distance_meters", 0.36)
+        raise RuntimeError("no partner in this scene: start the simulator with WHEELS_PARTNER=1")
     a0, b0 = truth()
     print(f"START ground truth: A x {a0:.1f} mm, B x {b0:.1f} mm", flush=True)
-    peak_all, slips = 0.0, []
-    async with StationClient() as station:
-        async with station.holding_lease("locking pair") as lease:
-            arm, moving = station.arm("arm"), lease.arm("arm")
-            await Inchworm(station, lease).ensure_enabled()
-            holder = Holder(arm, moving)
-            set_brakes(a=True, b=True)  # nothing rolls while the gripper closes
-            if (problem := await holder.grip(post)):
-                raise SystemExit(f"GRIP FAILED: {problem}")
-            for cycle in range(1, cycles + 1):
-                for half, (lock_a, lock_b, move, mover) in enumerate(
-                        ((False, True, stroke_mm, "A"), (True, False, -stroke_mm, "B"))):
-                    set_brakes(a=lock_a, b=lock_b)
-                    a_before, b_before = truth()
-                    result = await holder.stroke(move)
-                    set_brakes(a=True, b=True)
-                    a_after, b_after = truth()
-                    da, db = a_after - a_before, b_after - b_before
-                    true = da if mover == "A" else db
-                    anchor = db if mover == "A" else da
-                    slip = abs(result["joint_mm"]) - abs(true)
-                    slips.append(slip)
-                    peak_all = max(peak_all, result["peak_load_percent"])
-                    label = f"{cycle}{'ab'[half]}"
-                    print(f"HALF {label} ({'pull, B braked' if mover == 'A' else 'push, A braked'}): "
-                          f"A x {a_after - a0:.1f} mm (d {da:+.1f}), B x {b_after - b0:.1f} mm (d {db:+.1f}); "
-                          f"joint {result['joint_mm']:+.1f} mm, true {mover} {true:+.1f} mm, slip {slip:+.1f} mm, "
-                          f"anchor crept {anchor:+.1f} mm, peak load {result['peak_load_percent']} %, "
-                          f"{result['stopped_because']}, holding={result['holding']}", flush=True)
-                    if not result["holding"] or result["stopped_because"] != "reached":
-                        raise SystemExit("STOPPED")
-            await holder.release()
+    peak_all, slips, halves = 0.0, [], []
+    if not getattr(holder, "holding", False):
+        set_brakes(a=True, b=True)  # nothing rolls while the gripper closes
+        if (problem := await holder.grip(cart["settings"].get("bar_distance_meters", 0.36))):
+            raise RuntimeError(f"grip failed: {problem}")
+        holder.holding = True
+    for cycle in range(1, cycles + 1):
+        for half, (lock_a, lock_b, move, mover) in enumerate(
+                ((False, True, stroke_mm, "A"), (True, False, -stroke_mm, "B"))):
+            set_brakes(a=lock_a, b=lock_b)
+            a_before, b_before = truth()
+            result = await holder.stroke(move)
+            set_brakes(a=True, b=True)
+            a_after, b_after = truth()
+            da, db = a_after - a_before, b_after - b_before
+            true = da if mover == "A" else db
+            anchor = db if mover == "A" else da
+            slip = abs(result["joint_mm"]) - abs(true)
+            slips.append(slip)
+            peak_all = max(peak_all, result["peak_load_percent"])
+            label = f"{cycle}{'ab'[half]}"
+            print(f"HALF {label} ({'pull, B braked' if mover == 'A' else 'push, A braked'}): "
+                  f"A x {a_after - a0:.1f} mm (d {da:+.1f}), B x {b_after - b0:.1f} mm (d {db:+.1f}); "
+                  f"joint {result['joint_mm']:+.1f} mm, true {mover} {true:+.1f} mm, slip {slip:+.1f} mm, "
+                  f"anchor crept {anchor:+.1f} mm, peak load {result['peak_load_percent']} %, "
+                  f"{result['stopped_because']}, holding={result['holding']}", flush=True)
+            halves.append({"half": label, "a_mm": round(a_after - a0, 1), "b_mm": round(b_after - b0, 1),
+                           "joint_mm": result["joint_mm"], "slip_mm": round(slip, 1),
+                           "peak_load_percent": result["peak_load_percent"]})
+            if not result["holding"] or result["stopped_because"] != "reached":
+                holder.holding = result["holding"]
+                return {"completed": False, "stopped_because": result["stopped_because"], "halves": halves}
+    if release:
+        await holder.release()
+        holder.holding = False
     a1, b1 = truth()
     print(f"TOTAL ground truth: A advanced {a1 - a0:.1f} mm, B advanced {b1 - b0:.1f} mm in {cycles} cycles; "
           f"peak joint load {peak_all} %; slip per half-cycle {min(slips):+.1f} to {max(slips):+.1f} mm", flush=True)
+    return {"completed": True, "a_advanced_mm": round(a1 - a0, 1), "b_advanced_mm": round(b1 - b0, 1),
+            "peak_load_percent": peak_all, "halves": halves,
+            "verified_by": "simulator ground truth (cart_state.json); joint_mm is tool travel from joint state"}
+
+
+async def main(cycles: int, stroke_mm: float) -> None:
+    async with StationClient() as station:
+        async with station.holding_lease("locking pair") as lease:
+            await Inchworm(station, lease).ensure_enabled()
+            result = await gait(Holder(station.arm("arm"), lease.arm("arm")), cycles, stroke_mm)
+    if not result["completed"]:
+        raise SystemExit(f"STOPPED: {result['stopped_because']}")
 
 
 if __name__ == "__main__":
