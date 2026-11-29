@@ -283,6 +283,9 @@ class CartMonitor:
         self._object = model.body("object").id if "object" in names else None
         self._objects = [model.body(name).id for name in names if name.startswith("object")]
         self._base = next(model.body(name).id for name in names if name.endswith("base_link"))
+        # Every arm's base, for two-arm scenes: objects in each arm's own frame.
+        self._bases = {name.removesuffix("base_link").rstrip("_") or name: model.body(name).id
+                       for name in names if name.endswith("base_link")}
         geoms = [model.geom(index).name for index in range(model.ngeom)]
         self._basket = model.geom("basket").id if "basket" in geoms else None
 
@@ -298,6 +301,11 @@ class CartMonitor:
             state["objects_in_arm_frame"] = [
                 [round(float(value), 4) for value in rotation @ (data.xpos[body] - data.xpos[self._base])]
                 for body in self._objects]
+            state["objects_by_arm"] = {
+                arm: [[round(float(v), 4) for v in data.xmat[base].reshape(3, 3).T @ (data.xpos[body] - data.xpos[base])]
+                      for body in self._objects]
+                for arm, base in self._bases.items()}
+            state["objects_world"] = [[round(float(v), 4) for v in data.xpos[body]] for body in self._objects]
         if self._basket is not None:
             offset = data.geom_xpos[self._basket] - data.xpos[self._base]
             local = data.xmat[self._base].reshape(3, 3).T @ offset
