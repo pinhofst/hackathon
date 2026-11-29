@@ -5,3 +5,5 @@ clip_frames/
 .venv/
 photos/
 traces/
+
+so101-*-calibration.zip

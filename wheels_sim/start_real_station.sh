@@ -15,6 +15,9 @@ fi
 echo "USB serial devices: $(ls /dev/cu.usb* | tr '\n' ' ')"
 echo "Arm setups found:   $(ls "$config/arms" | tr '\n' ' ')"
 echo "Starting the real station on http://127.0.0.1:8800 (state: http://127.0.0.1:8800/state)"
+# Name the folder explicitly: on macOS the station's own default is under
+# ~/Library/Application Support, not ~/.config.
 exec uvx --python 3.12 --from hebbian-rua==0.1.8 rua serve \
+  --so101-config-directory "$config" \
   --local-only-no-remote-cameras --no-recording \
   --http-address 127.0.0.1:8800 --media-address 127.0.0.1:8801 "$@"
