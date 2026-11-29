@@ -45,7 +45,9 @@ def say(label: str, value) -> None:
 async def station_kind(station) -> tuple[str, bool]:
     state = await station.state()
     robot = getattr(state, "robot", "") or ""
-    return robot, ("mujoco" in robot or read_cart() is not None)
+    # Only the station's own name decides this. A leftover simulator file on disk must never
+    # make a real station look simulated.
+    return robot, "mujoco" in robot
 
 
 async def loads() -> dict[str, float]:
