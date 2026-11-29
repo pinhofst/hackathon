@@ -41,3 +41,5 @@ for f in "$S"/0[1-9]_*.mp4; do printf '%s %s\n' "$(basename "$f")" "$(ffprobe -v
 
 # 05 locking pair (current cut): whole 18.28 s clip into a 12 s slot
 speed pair_sim_clip.mp4 1.528 ov_gD.png 05_pair_lock.mp4
+# 05 Gemini locking pair (replaces 05_pair_lock in the current cut): whole 20.16 s clip into 12 s
+speed pair_gemini_sim_clip.mp4 1.686 ov_gE.png 05_pair_gemini.mp4

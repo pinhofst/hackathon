@@ -60,7 +60,7 @@ rows = [
     "No anchor: 697 mm along a bench, 3 cubes collected (Gemini, judge agreed)",
     "Along and into a desk: 347 mm and 125 mm, 3 cubes (Gemini)",
     "Two arms: base moved +449 mm, cube placed 18 mm from target (Gemini)",
-    "Locking pair: 280 mm across open floor in 3 cycles",
+    "Locking pair: 187 mm across open floor in 2 cycles (Gemini)",
 ]
 y = 130
 for r in rows:
@@ -114,4 +114,6 @@ overlay("ov_gC.png", SIM + "3.5x speed, pauses cut",
         ["Gemini: pulls the wheeled box to the table,", "then fetches the cube"], cy=70, size=34)
 overlay("ov_gD.png", SIM + "4.6x speed, pauses cut",
         ["Scripted: two bases take turns:", "one locks, the arm moves the other"], cy=70, size=34)
+overlay("ov_gE.png", SIM + "3.4x speed, pauses cut",
+        ["Gemini: two bases take turns:", "one locks, the arm moves the other"], cy=70, size=34)
 print("ok")
