@@ -78,9 +78,11 @@ class StrokeResult:
     true_yaw_degrees: float | None = None
 
 
-def read_raw_state() -> dict:
+def read_raw_state(arm_name: str | None = None) -> dict:
+    """One arm's raw station state: the first arm, or the one called arm_name."""
     with urllib.request.urlopen(STATE_URL, timeout=2) as reply:
-        return json.load(reply)["arms"][0]
+        arms = json.load(reply)["arms"]
+    return next((arm for arm in arms if arm.get("arm") == arm_name), arms[0]) if arm_name else arms[0]
 
 
 def read_cart(directory: Path = SOCKETS) -> dict | None:
@@ -93,7 +95,8 @@ def read_cart(directory: Path = SOCKETS) -> dict | None:
 class LoadMonitor:
     """Samples joint efforts and command lag from station state while a stroke runs."""
 
-    def __init__(self) -> None:
+    def __init__(self, arm_name: str | None = None) -> None:
+        self.arm_name = arm_name
         self.peak = [0.0] * len(JOINTS)
         self.sums = [0.0] * len(JOINTS)
         self.samples = 0
@@ -102,7 +105,7 @@ class LoadMonitor:
 
     async def _run(self) -> None:
         while True:
-            arm = await asyncio.to_thread(read_raw_state)
+            arm = await asyncio.to_thread(read_raw_state, self.arm_name)
             efforts = arm.get("measured_joint_efforts") or []
             for index, effort in enumerate(efforts[: len(JOINTS)]):
                 self.peak[index] = max(self.peak[index], effort)
@@ -141,6 +144,7 @@ class Inchworm:
                  geometry: StrokeGeometry = StrokeGeometry(),
                  effort_limit_percent: float | None = None) -> None:
         self.station = station
+        self.arm_name = arm_name
         self.arm = station.arm(arm_name)
         self.moving = lease.arm(arm_name)
         self.geometry = geometry

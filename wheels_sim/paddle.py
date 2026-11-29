@@ -47,7 +47,7 @@ async def paddle(worm: Inchworm, start: tuple[float, float], stroke: tuple[float
         return {"tripped": True, "detail": f"reach: stopped {1000 * (landed - surface_z):.0f} mm above the surface: {pressed.detail}"}
     await worm.ensure_enabled()
     steps = max(1, math.ceil(math.hypot(*stroke) / STEP))
-    async with LoadMonitor() as monitor:
+    async with LoadMonitor(getattr(worm, "arm_name", None)) as monitor:
         for index in range(1, steps + 1):
             target = [start[0] + stroke[0] * index / steps, start[1] + stroke[1] * index / steps, low]
             moved = await moving.move_to_pose(target, orientation, max_joint_speed=speed)
