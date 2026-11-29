@@ -26,7 +26,8 @@ ffmpeg -nostdin -v error -y -i "$R/bench_gemini_sim_clip.mp4" -loop 1 -i "$P/ov_
 
 speed bench_gemini_sim_clip.mp4 2.3 ov_bench.png 03_bench_gemini.mp4   # 4x clip -> 9.2x
 speed desk2d_gemini_sim_clip.mp4 4 ov_desk2d.png 04_desk2d_gemini.mp4  # 5x clip -> 20x
-speed two_arms_sim_clip.mp4 2.7 ov_two_arms.png 05_two_arms.mp4        # 3x clip -> 8.1x
+speed desk_over_sim_clip.mp4 4.1 ov_desk_over.png 04b_desk_over.mp4     # 6x clip -> 24.6x
+speed two_arms_gemini_sim_clip.mp4 2.29 ov_two_arms_gemini.png 05_two_arms_gemini.mp4  # 4x clip -> 9.2x
 speed pair_sim_clip.mp4 2.8 ov_pair.png 06_pair.mp4                    # 3x clip -> 8.4x
 
 # 07 servo grip: grip and pull only (18 s to end of the real-time clip), 1.8x

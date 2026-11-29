@@ -103,4 +103,8 @@ overlay("ov_two_arms.png", SIM + "8.1x speed, pauses cut",
 overlay("ov_pair.png", SIM + "8.4x speed, pauses cut",
         ["Two braked bases anchor each other:", "no fixtures needed"], cy=520, size=34)
 overlay("ov_servo.png", SIM + "1.8x speed, pauses cut")
+overlay("ov_two_arms_gemini.png", SIM + "9.2x speed, pauses cut",
+        ["Gemini drives both arms: one holds the cube", "while the other moves the base"], cy=70, size=34)
+overlay("ov_desk_over.png", SIM + "24.6x speed, pauses cut",
+        ["Scripted: the raised stand top rides over the desk"], cy=70, size=34)
 print("ok")
