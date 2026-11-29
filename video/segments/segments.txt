@@ -1,11 +1,14 @@
-# Order of the cut. Format: file | seconds | source
+# Order of the final cut. Format: file | seconds | source
 # To swap in real footage: put the new mp4 in this folder and change the file name on its line
 # (any size/fps is fine, rebuild.sh normalises to 1280x720, 25 fps, yuv420p), then run ../rebuild.sh
-# Files in this folder that are not listed here are left over from the first cut and are not used.
-01_title.mp4 | 4.00 | png/title.png (make_cards.py)
-02_problem.mp4 | 4.48 | bench_gemini_sim_clip.mp4 first frame held + png/ov_problem.png callout
-03_bench_gemini.mp4 | 21.24 | bench_gemini_sim_clip.mp4 full, 1.55x faster (6.2x real time)
-04_servo_grip.mp4 | 9.32 | servo_grip_sim_clip.mp4: 0-18 s at 5x (nudging), 18 s-end at 1.8x (grip and pull)
-05_leg_grasp.mp4 | 6.00 | leg_grasp_sim_clip.mp4 full, 2.35x faster (4.7x real time)
-06_how.mp4 | 4.52 | png/how.png (make_cards.py)
-07_closing.mp4 | 9.00 | png/closing.png (make_cards.py)
+# REAL FOOTAGE SLOT: segment 07 (servo grip) is the one to replace with real-robot footage (aim for about 5-6 s).
+# Other files in this folder that are not listed here are left over from earlier cuts and are not used.
+01_title.mp4 | 3.52 | png/title.png (make_cards.py)
+02_problem.mp4 | 3.48 | bench_gemini_sim_clip.mp4 first frame held + png/ov_problem.png callout
+03_bench_gemini.mp4 | 14.32 | bench_gemini_sim_clip.mp4 full, 2.3x faster (9.2x real time)
+04_desk2d_gemini.mp4 | 7.80 | desk2d_gemini_sim_clip.mp4 full, 4x faster (20x real time) + callout
+05_two_arms.mp4 | 6.48 | two_arms_sim_clip.mp4 full, 2.7x faster (8.1x real time) + callout
+06_pair.mp4 | 6.52 | pair_sim_clip.mp4 full, 2.8x faster (8.4x real time) + callout
+07_servo_grip.mp4 | 5.72 | servo_grip_sim_clip.mp4 from 18 s to end (grip and pull), 1.8x  <-- REAL FOOTAGE SLOT
+08_how.mp4 | 4.00 | png/how.png (make_cards.py)
+09_closing.mp4 | 7.52 | png/closing.png (make_cards.py)
