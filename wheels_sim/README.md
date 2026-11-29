@@ -1,0 +1,84 @@
+# wheels_sim: can the SO-101 move its own wheeled stand?
+
+Simulation only. A copy of RUA's `examples/mujoco_sim` (v0.1.8) with the arm mounted on a
+passive cart instead of the world, a fixed desk and a fixed bar. The arm hooks its closed
+gripper behind the bar and drags the base toward it (or pushes it away), inchworm style.
+Gemini 4 is the agent: it calls one tool, `relocate(distance_mm)`.
+
+## Result
+
+In simulation the arm moves a 10 kg stand 105-117 mm per stroke for caster friction up to
+15 N, and RUA trips the motion at 20 N. Load is highest on `wrist_flex`; at 15 N it sits at
+the simulator's 79 % effort cap, so about 12 N (74 %) is the highest friction with margin.
+
+One 120 mm pull (or 100 mm push) per row, through the RUA station. "Cart travel" is simulator
+ground truth; "joint odometry" is what `relocate` reports from the joint state alone.
+
+| stroke | frictionloss (N) | damping (N s/m) | cart (kg) | commanded (mm) | cart travel (mm) | joint odometry (mm) | peak effort (% rated) | peak lag (rad) | RUA trip |
+|---|---|---|---|---|---|---|---|---|---|
+| free air (no bar) | 5 | 10 | 10 | 120.0 | 0.0 | 0 (no contact felt) | 31 (shoulder_lift) | 0.048 | no |
+| pull | 2 | 10 | 10 | 120.0 | 116.6 | 120.8 | 37 (shoulder_lift) | 0.052 | no |
+| pull | 5 | 10 | 10 | 120.0 | 113.8 | 117.9 | 40 (shoulder_lift) | 0.055 | no |
+| pull | 8 | 10 | 10 | 120.0 | 111.4 | 115.3 | 55 (wrist_flex) | 0.059 | no |
+| pull | 10 | 10 | 10 | 120.0 | 109.7 | 113.5 | 64 (wrist_flex) | 0.067 | no |
+| pull | 12 | 10 | 10 | 120.0 | 108.2 | 111.8 | 74 (wrist_flex) | 0.074 | no |
+| **pull (highest friction overcome)** | **15** | 10 | 10 | 120.0 | 105.1 | 108.7 | 79 (wrist_flex) | 0.098 | no |
+| pull | 20 | 10 | 10 | 120.0 | 1.3 | 3.4 | 79 (wrist_flex) | 0.096 | TRIP: Feedback tracking error on joint 3 (wrist_flex) was 0.100 rad, past th |
+| pull | 25 | 10 | 10 | 120.0 | 1.3 | 3.4 | 79 (wrist_flex) | 0.093 | TRIP: Feedback tracking error on joint 3 (wrist_flex) was 0.100 rad, past th |
+| pull | 30 | 10 | 10 | 120.0 | 1.3 | 3.2 | 79 (wrist_flex) | 0.096 | TRIP: Feedback tracking error on joint 3 (wrist_flex) was 0.100 rad, past th |
+| pull, no damping | 10 | 0 | 10 | 120.0 | 110.0 | 113.8 | 64 (wrist_flex) | 0.066 | no |
+| pull, heavy damping | 10 | 60 | 10 | 120.0 | 108.9 | 112.6 | 68 (wrist_flex) | 0.071 | no |
+| pull, 20 kg | 10 | 10 | 20 | 120.0 | 110.9 | 114.8 | 73 (wrist_flex) | 0.072 | no |
+| push (after 60 mm pull) | 5 | 10 | 10 | 100.0 | -88.4 | 96.1 | 40 (wrist_flex) | 0.055 | no |
+| push (after 60 mm pull) | 10 | 10 | 10 | 100.0 | -85.1 | 91.8 | 65 (wrist_flex) | 0.062 | no |
+| push (after 60 mm pull) | 15 | 10 | 10 | 100.0 | -82.5 | 88.3 | 79 (wrist_flex) | 0.087 | no |
+| push (after 60 mm pull) | 20 | 10 | 10 | 100.0 | not attempted | - | - | - | the 60 mm pull before it tripped |
+
+- Damping (0 to 60 N s/m) and cart mass (10 to 20 kg) barely matter at these speeds; the
+  Coulomb friction decides.
+- Joint odometry over-reads true travel by 4-8 mm.
+- With no bar in reach the wrist load peaks at 5 % and the contact check reports no travel.
+- Gemini run (8 N friction): `relocate(100)` took 2 strokes, reported 95.9 mm, true 91.9 mm,
+  peak effort 54 %; Gemini confirmed from the result and the wrist image. Two Gemini requests.
+  Clip: `results/relocate_sim_clip.mp4`.
+
+## What the simulation does not cover
+
+- `frictionloss` is a guess at caster drag. Published figures for small casters on smooth hard
+  floors: rolling resistance 0.015-0.05 of the weight, breakaway 2-4 times that when the
+  casters must swivel first. For a 12 kg stand that is about 2-6 N rolling, 10-20 N breakaway.
+- The cart is planar: no tipping, no flex in the stand's post, no caster swivel.
+- Servos are modelled at 2.94 N m rated torque. If the real arm's servos are the lower-voltage
+  STS3215 variant, scale the friction limits down in proportion.
+- RUA's surface guard stops the tool 10 mm below the arm's mounting surface, so the bar must
+  reach the arm's base height or higher. Straight-down reach at the hook height is 140-285 mm
+  from the base, so one anchor gives about 120 mm of travel and the bar starts about 250 mm ahead.
+
+## Run it
+
+```sh
+# Station + simulator (restart both for every scene change; v0.1.8 does not take a simulator back)
+WHEELS_FRICTIONLOSS=8 ./restart_sim.sh
+CLIENT="uv run -q --no-project --python 3.12 --with hebbian-rua[gemini]==0.1.8 python"
+$CLIENT run_stroke.py 120            # one 120 mm pull, result as JSON
+$CLIENT run_stroke.py 60 -100        # pull 60 mm, then push back 100 mm
+python3 sweep.py && python3 table.py # the friction sweep and the table above
+# Gemini agent (GEMINI_API_KEY from the environment or the untracked ../.env)
+$CLIENT relocate_agent.py "Move the base 100 mm toward the bar" --camera sim_wrist
+# Photo of the real stand to scene geometry (one Gemini call)
+eval "$($CLIENT real2sim.py ../photos/stand.jpg)" && ./restart_sim.sh
+```
+
+`WHEELS_RECORD_DIR=frames ./restart_sim.sh` saves 1280x720 frames of the clip camera at 25 Hz.
+All scene numbers are `WHEELS_*` environment variables; see `cart.py`. The Gemini model name
+lives in `gemini_config.py`. `RUA_ROOT` points at the RUA checkout (default `~/rua`).
+
+## Files
+
+| File | What |
+|---|---|
+| `cart.py`, `scene.py`, `run.py` | cart (x, y, yaw with frictionloss and damping), desk, bar, ground truth, recording |
+| `inchworm.py` | one stroke, the contact check from wrist load, `relocate` |
+| `relocate_agent.py` | Gemini agent with tools `relocate`, `observe`, `stop`, `finish` |
+| `real2sim.py` | Gemini estimates stand geometry from a photo |
+| `sweep.py`, `table.py`, `results/` | friction sweep, table, clip |

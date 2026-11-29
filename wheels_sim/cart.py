@@ -1,0 +1,130 @@
+"""The wheeled laptop stand the arm rides on, and the fixed desk it pulls against.
+
+Every number here is a guess about hardware we have not measured; override them
+with WHEELS_* environment variables when starting the simulator.
+"""
+
+import json
+import os
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from mujoco_runtime import mujoco
+
+CART_STATE_FILE = "cart_state.json"
+
+
+def _env(name: str, default: float) -> float:
+    return float(os.environ.get(f"WHEELS_{name}", default))
+
+
+@dataclass(frozen=True)
+class CartSettings:
+    # Caster resistance: Coulomb force on each planar axis (N) and viscous term (N s/m).
+    frictionloss_newtons: float = _env("FRICTIONLOSS", 5.0)
+    damping: float = _env("DAMPING", 10.0)
+    # Stand, belongings and weights on the feet.
+    mass_kilograms: float = _env("MASS", 10.0)
+    # Casters sit about this far from the yaw axis; scales the yaw resistance.
+    caster_radius_meters: float = _env("CASTER_RADIUS", 0.22)
+    # Stand top (the arm's mounting surface) above the floor, stand lowered.
+    top_height_meters: float = _env("TOP_HEIGHT", 0.70)
+    # Arm base ahead of the stand's post.
+    arm_offset_meters: float = _env("ARM_OFFSET", 0.15)
+    # Desk front edge ahead of the arm base, and desk top above the stand top.
+    desk_edge_meters: float = _env("DESK_EDGE", 0.22)
+    desk_rise_meters: float = _env("DESK_RISE", 0.04)
+    # Fixed bar on the desk: centre ahead of the arm base, width (along X) and height.
+    bar_distance_meters: float = _env("BAR_DISTANCE", 0.25)
+    bar_width_meters: float = _env("BAR_WIDTH", 0.02)
+    bar_height_meters: float = _env("BAR_HEIGHT", 0.03)
+
+
+def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
+    """Add the stand as a planar body (x, y, yaw) and return it; arms attach to it."""
+    top = settings.top_height_meters
+    cart = spec.worldbody.add_body(name="cart")
+    cart.explicitinertial = True
+    cart.mass = settings.mass_kilograms
+    cart.ipos = [0.0, 0.0, 0.35]
+    cart.inertia = [1.0, 1.0, settings.mass_kilograms * 0.2**2]
+    for name, axis in (("cart_x", [1, 0, 0]), ("cart_y", [0, 1, 0])):
+        cart.add_joint(
+            name=name,
+            type=mujoco.mjtJoint.mjJNT_SLIDE,
+            axis=axis,
+            damping=settings.damping,
+            frictionloss=settings.frictionloss_newtons,
+        )
+    cart.add_joint(
+        name="cart_yaw",
+        type=mujoco.mjtJoint.mjJNT_HINGE,
+        axis=[0, 0, 1],
+        damping=settings.damping * settings.caster_radius_meters**2,
+        frictionloss=settings.frictionloss_newtons * settings.caster_radius_meters,
+    )
+    grey, dark = [0.75, 0.75, 0.78, 1], [0.15, 0.15, 0.15, 1]
+    box, cylinder = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
+    arm_x = settings.arm_offset_meters
+    # The top the arm is clamped to; the only part of the stand that collides.
+    cart.add_geom(
+        name="cart_top",
+        type=box,
+        size=[0.24, 0.20, 0.01],
+        pos=[arm_x - 0.17, 0, top - 0.01],
+        rgba=[0.55, 0.4, 0.25, 1],
+    )
+    visual = {"contype": 0, "conaffinity": 0}
+    cart.add_geom(type=cylinder, size=[0.025, (top - 0.07) / 2, 0],
+                  pos=[0, 0, 0.05 + (top - 0.07) / 2], rgba=grey, **visual)
+    cart.add_geom(type=box, size=[0.02, 0.28, 0.015], pos=[0.22, 0, 0.06], rgba=grey, **visual)
+    cart.add_geom(type=box, size=[0.24, 0.02, 0.015], pos=[0, 0, 0.06], rgba=grey, **visual)
+    for x, y in ((0.22, 0.27), (0.22, -0.27), (-0.22, 0.0), (0.22, 0.0)):
+        cart.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.025, 0, 0],
+                      pos=[x, y, 0.025], rgba=dark, **visual)
+    return cart
+
+
+def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
+    """A fixed desk with a bar across its top, in front of the stand."""
+    world = spec.worldbody
+    box = mujoco.mjtGeom.mjGEOM_BOX
+    arm_x = settings.arm_offset_meters
+    desk_top = settings.top_height_meters + settings.desk_rise_meters
+    edge = arm_x + settings.desk_edge_meters
+    world.add_geom(name="desk", type=box, size=[0.30, 0.60, 0.015],
+                   pos=[edge + 0.30, 0, desk_top - 0.015], rgba=[0.85, 0.82, 0.75, 1])
+    for y in (0.55, -0.55):
+        world.add_geom(type=box, size=[0.02, 0.02, (desk_top - 0.03) / 2],
+                       pos=[edge + 0.04, y, (desk_top - 0.03) / 2],
+                       rgba=[0.3, 0.3, 0.3, 1], contype=0, conaffinity=0)
+    world.add_geom(
+        name="bar",
+        type=box,
+        size=[settings.bar_width_meters / 2, 0.30, settings.bar_height_meters / 2],
+        pos=[arm_x + settings.bar_distance_meters, 0,
+             desk_top + settings.bar_height_meters / 2],
+        rgba=[0.9, 0.3, 0.1, 1],
+    )
+    # Floor marks every 100 mm ahead of the stand's front foot, to read travel off the clip.
+    for index in range(3):
+        world.add_geom(type=box, size=[0.004, 0.33, 0.0005], pos=[0.245 + 0.1 * index, 0, 0.0005],
+                       rgba=[1.0, 0.85, 0.1, 1], contype=0, conaffinity=0)
+    # A fixed camera for the demo clip.
+    world.add_camera(name="clip", pos=[0.20, -1.15, 1.05], xyaxes=[1, 0, 0, 0, 0.42, 0.91], fovy=50)
+
+
+class CartMonitor:
+    """Ground truth for experiments only: the real stand has no such sensor."""
+
+    def __init__(self, model: mujoco.MjModel, directory: Path, settings: CartSettings) -> None:
+        self._addresses = [int(model.joint(n).qposadr[0]) for n in ("cart_x", "cart_y", "cart_yaw")]
+        self._path = directory / CART_STATE_FILE
+        self._settings = asdict(settings)
+
+    def write(self, data: mujoco.MjData) -> None:
+        x, y, yaw = (float(data.qpos[a]) for a in self._addresses)
+        scratch = self._path.with_suffix(".tmp")
+        scratch.write_text(json.dumps(
+            {"x": x, "y": y, "yaw": yaw, "time": float(data.time), "settings": self._settings}))
+        os.replace(scratch, self._path)

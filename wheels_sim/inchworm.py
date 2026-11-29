@@ -1,0 +1,299 @@
+"""Inchworm strokes: hook the closed gripper behind a fixed bar and drag the base.
+
+RUA believes the base is fixed, so its "world" frame is really the arm's base
+frame. A stroke is therefore a tool move *relative to the base*: with the
+fingers hooked on a fixed bar, moving the tool 100 mm toward the base moves
+the base 100 mm toward the bar.
+
+Frames: +X forward from the arm base, +Z up, Z=0 the arm's mounting surface.
+"""
+
+import asyncio
+import json
+import math
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from hebbian_rua.client.contract.station_api import (
+    ArmMode,
+    GraspOrientation,
+    NamedApproach,
+    PreviewRefused,
+)
+
+JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
+STATE_URL = "http://127.0.0.1:8792/state"
+# Jaws along the bar (world Y) so both closed fingers bear on it with their flat sides;
+# the load goes into the wrist, not the weak gripper servo.
+HOOK = GraspOrientation(approach=NamedApproach.down, jaw_yaw_radians=math.pi / 2)
+
+
+@dataclass(frozen=True)
+class StrokeGeometry:
+    # Half the finger thickness along X plus half the bar width: tool to bar centre in contact.
+    contact_offset_meters: float = 0.012 + 0.010
+    # Finger bottoms sit at about tool Z; hook this far above the mounting surface.
+    hook_height_meters: float = 0.05
+    # Straight-down reach window for the tool at the hook height.
+    nearest_tool_meters: float = 0.14
+    farthest_tool_meters: float = 0.285
+    # Shoulder lift taken off the hook pose to clear the bar on the way in and out.
+    clearance_lift_radians: float = 0.25
+    # Contact check from joint load: dragging the base loads wrist_flex. In simulation its
+    # peak is 26 % of rated at 2 N of caster friction and 64 % at 10 N; in free air 5 %.
+    engaged_wrist_effort_percent: float = 12.0
+    step_meters: float = 0.015
+    drag_joint_speed: float = 0.4
+    transit_joint_speed: float = 0.6
+
+
+@dataclass
+class StrokeResult:
+    direction: str
+    requested_mm: float
+    # Tool travel in the base frame while hooked, from measured joints: the base travel estimate.
+    odometry_mm: float = 0.0
+    engaged: bool = False
+    tripped: bool = False
+    detail: str | None = None
+    steps_completed: int = 0
+    peak_efforts_percent: dict[str, float] = field(default_factory=dict)
+    mean_drag_efforts_percent: dict[str, float] = field(default_factory=dict)
+    peak_lag_radians: float = 0.0
+    bar_distance_after_mm: float | None = None
+    # Simulator ground truth, absent on hardware.
+    true_travel_mm: float | None = None
+    true_yaw_degrees: float | None = None
+
+
+def read_raw_state() -> dict:
+    with urllib.request.urlopen(STATE_URL, timeout=2) as reply:
+        return json.load(reply)["arms"][0]
+
+
+def read_cart(directory: Path = Path("/tmp/hebbian-station")) -> dict | None:
+    try:
+        return json.loads((directory / "cart_state.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+class LoadMonitor:
+    """Samples joint efforts and command lag from station state while a stroke runs."""
+
+    def __init__(self) -> None:
+        self.peak = [0.0] * len(JOINTS)
+        self.sums = [0.0] * len(JOINTS)
+        self.samples = 0
+        self.peak_lag = 0.0
+        self._task: asyncio.Task | None = None
+
+    async def _run(self) -> None:
+        while True:
+            arm = await asyncio.to_thread(read_raw_state)
+            efforts = arm.get("measured_joint_efforts") or []
+            for index, effort in enumerate(efforts[: len(JOINTS)]):
+                self.peak[index] = max(self.peak[index], effort)
+                self.sums[index] += effort
+            self.samples += 1
+            commanded, measured = arm.get("commanded_joints"), arm.get("measured_joints")
+            if commanded and measured:
+                self.peak_lag = max(
+                    self.peak_lag, max(abs(c - m) for c, m in zip(commanded, measured))
+                )
+            await asyncio.sleep(0.04)
+
+    async def __aenter__(self) -> "LoadMonitor":
+        self._task = asyncio.create_task(self._run())
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        assert self._task is not None
+        self._task.cancel()
+        try:
+            await self._task
+        except (asyncio.CancelledError, OSError):
+            pass
+
+    def peaks(self) -> dict[str, float]:
+        return {name: round(value, 1) for name, value in zip(JOINTS, self.peak)}
+
+    def means(self) -> dict[str, float]:
+        count = max(self.samples, 1)
+        return {name: round(value / count, 1) for name, value in zip(JOINTS, self.sums)}
+
+
+class Inchworm:
+    def __init__(self, station, lease, arm_name: str = "arm", *,
+                 bar_distance_meters: float = 0.25,
+                 geometry: StrokeGeometry = StrokeGeometry()) -> None:
+        self.station = station
+        self.arm = station.arm(arm_name)
+        self.moving = lease.arm(arm_name)
+        self.geometry = geometry
+        # Believed distance from the arm base to the bar centre; updated after every stroke.
+        self.bar_distance = bar_distance_meters
+
+    def _start(self, direction: str) -> tuple[float, float, float]:
+        """Tool X where the fingers meet the bar, where the descent lands, and the travel sign."""
+        g = self.geometry
+        sign = -1.0 if direction == "pull" else 1.0  # tool motion along X in the base frame
+        # Land a little clear of the bar: the descent arcs outward by about 14 mm.
+        gap = 0.006 if direction == "pull" else 0.020
+        contact_x = self.bar_distance - sign * g.contact_offset_meters
+        return contact_x, contact_x - sign * gap, sign
+
+    def available_mm(self, direction: str) -> float:
+        """How far one stroke can move the base from here; 0 when the bar is out of the window."""
+        g = self.geometry
+        contact_x, start_x, sign = self._start(direction)
+        if not g.nearest_tool_meters <= start_x <= g.farthest_tool_meters:
+            return 0.0
+        limit = g.nearest_tool_meters if direction == "pull" else g.farthest_tool_meters
+        return max(0.0, sign * (limit - contact_x) * 1000)
+
+    async def ensure_enabled(self) -> None:
+        if (await self.arm.state()).mode != ArmMode.holding:
+            enabled = await self.arm.enable()
+            if not enabled.completed:
+                raise RuntimeError(f"Could not enable the arm: {enabled.detail}")
+
+    async def _hook_joints(self, tool_x: float) -> list[float]:
+        g = self.geometry
+        preview = await self.arm.preview_pose([tool_x, 0.0, g.hook_height_meters], HOOK)
+        if isinstance(preview, PreviewRefused):
+            raise RuntimeError(f"Preview refused: {preview.detail}")
+        outcome = preview.outcome
+        if not getattr(outcome, "within_tolerance", False):
+            raise RuntimeError(f"Hook pose at {tool_x * 1000:.0f} mm is not reachable: "
+                               f"{getattr(outcome, 'reason', None)}")
+        return list(outcome.pose.joints)
+
+    async def stroke(self, distance_mm: float) -> StrokeResult:
+        """One stroke. Positive pulls the base toward the bar, negative pushes it away."""
+        g = self.geometry
+        direction = "pull" if distance_mm > 0 else "push"
+        result = StrokeResult(direction=direction, requested_mm=abs(distance_mm))
+        contact_x, start_x, sign = self._start(direction)
+        available = self.available_mm(direction)
+        if available <= 0:
+            result.detail = (f"The bar, believed {self.bar_distance * 1000:.0f} mm ahead, is outside "
+                             f"the {direction} window; no motion was commanded")
+            return result
+        end_x = contact_x + sign * min(abs(distance_mm), available) / 1000
+        cart_before = read_cart()
+        await self.ensure_enabled()
+        await self.moving.set_gripper(0.0)
+        hook = await self._hook_joints(start_x)
+        tucked = await self._hook_joints(g.nearest_tool_meters)
+        lift = g.clearance_lift_radians
+        # Rise close to the base first, swing out above the bar, then come down behind it.
+        now = list((await self.arm.state()).measured_joints)
+        if now[1] < -1.4:
+            # Folded at rest the gripper lies against the shoulder; lift the wrist clear first.
+            unfolded = await self.moving.move_to_joints(
+                [now[0], max(now[1], -1.74), min(now[2], 1.68), 0.6, now[4]], max_joint_speed=g.transit_joint_speed
+            )
+            if not unfolded.completed:
+                result.tripped, result.detail = True, f"reach (unfold): {unfolded.detail}"
+                return result
+        reach = (
+            ("rise", [tucked[0], tucked[1] - lift, *tucked[2:]]),
+            ("swing out", [hook[0], hook[1] - lift, *hook[2:]]),
+            ("descend", hook),
+        )
+        for label, joints in reach:
+            moved = await self.moving.move_to_joints(joints, max_joint_speed=g.transit_joint_speed)
+            if not moved.completed:
+                result.tripped, result.detail = True, f"reach ({label}): {moved.detail}"
+                return result
+        steps = max(1, math.ceil(abs(end_x - start_x) / g.step_meters))
+        measured_x = (await self.arm.state()).tool.position[0]
+        async with LoadMonitor() as monitor:
+            for index in range(1, steps + 1):
+                x = start_x + (end_x - start_x) * index / steps
+                moved = await self.moving.move_to_pose(
+                    [x, 0.0, g.hook_height_meters], HOOK, max_joint_speed=g.drag_joint_speed
+                )
+                measured_x = (await self.arm.state()).tool.position[0]
+                if not moved.completed:
+                    result.tripped, result.detail = True, moved.detail
+                    break
+                result.steps_completed = index
+        result.peak_efforts_percent = monitor.peaks()
+        result.mean_drag_efforts_percent = monitor.means()
+        result.peak_lag_radians = round(monitor.peak_lag, 3)
+        # Base travel = how far the tool came past the point where it met the bar, counted
+        # only when the wrist felt the drag; without contact the tool just moved through air.
+        result.engaged = (
+            result.peak_efforts_percent.get("wrist_flex", 0.0) >= g.engaged_wrist_effort_percent
+        )
+        if result.engaged:
+            result.odometry_mm = round(max(0.0, sign * (measured_x - contact_x)) * 1000, 1)
+        cart_after = read_cart()
+        if cart_before and cart_after:
+            result.true_travel_mm = round((cart_after["x"] - cart_before["x"]) * 1000, 1)
+            result.true_yaw_degrees = round(math.degrees(cart_after["yaw"]), 2)
+        if not result.tripped:
+            if result.engaged:
+                self.bar_distance = measured_x + sign * g.contact_offset_meters
+            else:
+                result.detail = "No drag was felt on the wrist: the fingers did not catch the bar"
+            result.bar_distance_after_mm = round(self.bar_distance * 1000, 1)
+            now = (await self.arm.state()).measured_joints
+            lifted = [now[0], now[1] - g.clearance_lift_radians, *now[2:]]
+            await self.moving.move_to_joints(lifted, max_joint_speed=g.transit_joint_speed)
+        return result
+
+
+def as_dict(result: StrokeResult) -> dict:
+    return asdict(result)
+
+
+async def relocate(worm: Inchworm, distance_mm: float, *, max_stroke_mm: float = 70.0,
+                   max_strokes: int = 5, tolerance_mm: float = 8.0) -> dict:
+    """Repeat strokes until the base has moved distance_mm (positive: toward the bar).
+
+    Progress is checked after every stroke from the joint state: the tool's measured travel
+    in the base frame while the wrist load shows the fingers were dragging on the bar.
+    """
+    direction = "pull" if distance_mm > 0 else "push"
+    sign = 1.0 if distance_mm > 0 else -1.0
+    remaining, moved, strokes, true_travel = abs(distance_mm), 0.0, [], 0.0
+    reason = "reached the requested distance"
+    while remaining > tolerance_mm:
+        if len(strokes) >= max_strokes:
+            reason = f"stopped after {max_strokes} strokes"
+            break
+        available = worm.available_mm(direction)
+        if available < tolerance_mm:
+            reason = (f"the bar, now about {worm.bar_distance * 1000:.0f} mm ahead, is outside "
+                      f"the {direction} window; a new anchor is needed to go further")
+            break
+        stroke = await worm.stroke(sign * min(remaining, max_stroke_mm, available))
+        strokes.append(as_dict(stroke))
+        moved += stroke.odometry_mm
+        remaining -= stroke.odometry_mm
+        true_travel += stroke.true_travel_mm or 0.0
+        if stroke.tripped:
+            reason = f"RUA stopped the motion (base too heavy or blocked): {stroke.detail}"
+            break
+        if not stroke.engaged:
+            reason = "no drag felt on the wrist: the fingers missed or slipped off the bar"
+            break
+    report = {
+        "requested_mm": distance_mm,
+        "moved_mm": round(sign * moved, 1),
+        "verified_by": "joint state: tool travel while wrist_flex load showed contact",
+        "reached": remaining <= tolerance_mm,
+        "stopped_because": reason,
+        "strokes": len(strokes),
+        "bar_distance_mm": round(worm.bar_distance * 1000, 1),
+        "peak_joint_effort_percent": max(
+            (max(s["peak_efforts_percent"].values(), default=0.0) for s in strokes), default=0.0),
+        "stroke_details": strokes,
+    }
+    if read_cart() is not None:
+        report["simulator_ground_truth_mm"] = round(true_travel, 1)
+    return report
