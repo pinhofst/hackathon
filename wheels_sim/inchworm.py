@@ -247,6 +247,80 @@ class Inchworm:
         return result
 
 
+SIDE_HOOK = GraspOrientation(approach=NamedApproach.down, jaw_yaw_radians=math.pi)
+
+
+async def sideways_stroke(worm: "Inchworm", distance_mm: float, peg_xy: tuple[float, float], *,
+                          hook_height: float = 0.05, peg_width: float = 0.02) -> dict:
+    """Experimental: hook a peg from its side and sweep the tool across, moving the base in Y.
+
+    Positive distance moves the base toward +Y (left). peg_xy is the peg in the arm's frame.
+    Jaws close along X, so the peg bears on the flat sides of both fingers.
+    """
+    g = worm.geometry
+    sign = 1.0 if distance_mm > 0 else -1.0
+    px, py = peg_xy
+    # Centre the fixed finger (20 mm to the near side of the tool point) on the peg; with the
+    # tool centred, the peg wedges the weak swinging jaw open and slips between the fingers.
+    px += 0.020
+    contact_y = py + sign * (0.012 + peg_width / 2)
+    start_y = contact_y + sign * 0.008
+    end_y = contact_y - sign * abs(distance_mm) / 1000
+    arm, moving = worm.arm, worm.moving
+    before = read_cart()
+    await worm.ensure_enabled()
+    await moving.set_gripper(0.0)
+
+    async def joints_for(y: float) -> list[float]:
+        preview = await arm.preview_pose([px, y, hook_height], SIDE_HOOK)
+        outcome = preview.outcome
+        if not getattr(outcome, "within_tolerance", False) and outcome.pose.position_error_meters > 0.002:
+            raise RuntimeError(f"side hook at y={y * 1000:.0f} mm unreachable: {outcome.reason}")
+        return list(outcome.pose.joints)
+
+    hook = await joints_for(start_y)
+    await joints_for(end_y)
+    now = list((await arm.state()).measured_joints)
+    stages = []
+    if now[1] < -1.4:
+        stages.append([now[0], max(now[1], -1.74), min(now[2], 1.68), 0.6, now[4]])
+    tucked = await worm._hook_joints(g.nearest_tool_meters)
+    stages += [[tucked[0], tucked[1] - 0.25, *tucked[2:]], [hook[0], hook[1] - 0.25, *hook[2:]], hook]
+    for joints in stages:
+        moved = await moving.move_to_joints(joints, max_joint_speed=g.transit_joint_speed)
+        if not moved.completed:
+            return {"tripped": True, "detail": f"reach: {moved.detail}"}
+    report: dict = {"tripped": False, "detail": None}
+    steps = max(1, math.ceil(abs(end_y - start_y) / g.step_meters))
+    measured_y = (await arm.state()).tool.position[1]
+    async with LoadMonitor() as monitor:
+        for index in range(1, steps + 1):
+            y = start_y + (end_y - start_y) * index / steps
+            moved = await moving.move_to_pose([px, y, hook_height], SIDE_HOOK,
+                                              max_joint_speed=g.drag_joint_speed)
+            measured_y = (await arm.state()).tool.position[1]
+            if not moved.completed:
+                report.update(tripped=True, detail=moved.detail)
+                break
+    after = read_cart()
+    report.update(
+        requested_mm=distance_mm,
+        odometry_mm=round(sign * (contact_y - measured_y) * 1000, 1),
+        peak_efforts_percent=monitor.peaks(),
+        peak_lag_radians=round(monitor.peak_lag, 3),
+    )
+    if before and after:
+        report.update(
+            true_travel_y_mm=round((after["y"] - before["y"]) * 1000, 1),
+            true_travel_x_mm=round((after["x"] - before["x"]) * 1000, 1),
+            true_yaw_degrees=round(math.degrees(after["yaw"] - before["yaw"]), 2),
+        )
+    if not report["tripped"]:
+        now = list((await arm.state()).measured_joints)
+        await moving.move_to_joints([now[0], now[1] - 0.25, *now[2:]], max_joint_speed=g.transit_joint_speed)
+    return report
+
+
 def as_dict(result: StrokeResult) -> dict:
     return asdict(result)
 

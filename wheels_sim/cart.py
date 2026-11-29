@@ -23,6 +23,11 @@ class CartSettings:
     # Caster resistance: Coulomb force on each planar axis (N) and viscous term (N s/m).
     frictionloss_newtons: float = _env("FRICTIONLOSS", 5.0)
     damping: float = _env("DAMPING", 10.0)
+    # 1 lumps the caster drag on the x, y and yaw joints (independent limits). 4 puts a quarter
+    # of it at each of four casters, so off-centre pulls trade sliding against pivoting.
+    caster_count: int = int(_env("CASTERS", 1))
+    caster_half_length_meters: float = _env("CASTER_HALF_LENGTH", 0.24)
+    caster_half_width_meters: float = _env("CASTER_HALF_WIDTH", 0.22)
     # Stand, belongings and weights on the feet.
     mass_kilograms: float = _env("MASS", 10.0)
     # Casters sit about this far from the yaw axis; scales the yaw resistance.
@@ -38,6 +43,13 @@ class CartSettings:
     bar_distance_meters: float = _env("BAR_DISTANCE", 0.25)
     bar_width_meters: float = _env("BAR_WIDTH", 0.02)
     bar_height_meters: float = _env("BAR_HEIGHT", 0.03)
+    # Square pegs on the desk for sideways strokes: X ahead of the arm base, the first peg's Y,
+    # how many, and their spacing along Y. Zero pegs leaves them out.
+    peg_count: int = int(_env("PEG_COUNT", 0))
+    peg_x_meters: float = _env("PEG_X", 0.24)
+    peg_y_meters: float = _env("PEG_Y", 0.12)
+    peg_spacing_meters: float = _env("PEG_SPACING", 0.24)
+    peg_width_meters: float = 0.02
     # A cube on the desk for the fetch demo, ahead of the arm base; 0 leaves it out.
     # The arm's reach at desk height ends near 0.48 m.
     object_distance_meters: float = _env("OBJECT_DISTANCE", 0.54)
@@ -64,13 +76,29 @@ def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
             damping=settings.damping,
             frictionloss=settings.frictionloss_newtons,
         )
+    lumped = settings.caster_count != 4
+    for joint in cart.joints:
+        if not lumped:
+            joint.frictionloss = 0.0
     cart.add_joint(
         name="cart_yaw",
         type=mujoco.mjtJoint.mjJNT_HINGE,
         axis=[0, 0, 1],
         damping=settings.damping * settings.caster_radius_meters**2,
-        frictionloss=settings.frictionloss_newtons * settings.caster_radius_meters,
+        frictionloss=settings.frictionloss_newtons * settings.caster_radius_meters if lumped else 0.0,
     )
+    if not lumped:
+        # Each caster's travel along world X and Y, linearised about zero yaw, as a fixed
+        # tendon carrying a quarter of the drag. Good for the yaw angles a stroke produces.
+        quarter = settings.frictionloss_newtons / 4
+        half_x, half_y = settings.caster_half_length_meters, settings.caster_half_width_meters
+        for index, (cx, cy) in enumerate(((half_x, half_y), (half_x, -half_y), (-half_x, half_y), (-half_x, -half_y))):
+            along_x = spec.add_tendon(name=f"caster{index}_x", frictionloss=quarter)
+            along_x.wrap_joint("cart_x", 1.0)
+            along_x.wrap_joint("cart_yaw", -cy)
+            along_y = spec.add_tendon(name=f"caster{index}_y", frictionloss=quarter)
+            along_y.wrap_joint("cart_y", 1.0)
+            along_y.wrap_joint("cart_yaw", cx)
     grey, dark = [0.75, 0.75, 0.78, 1], [0.15, 0.15, 0.15, 1]
     box, cylinder = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
     arm_x = settings.arm_offset_meters
@@ -116,6 +144,14 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
              desk_top + settings.bar_height_meters / 2],
         rgba=[0.9, 0.3, 0.1, 1],
     )
+    for index in range(settings.peg_count):
+        world.add_geom(
+            name=f"peg{index}", type=box,
+            size=[settings.peg_width_meters / 2, settings.peg_width_meters / 2, 0.03],
+            pos=[arm_x + settings.peg_x_meters,
+                 settings.peg_y_meters + index * settings.peg_spacing_meters, desk_top + 0.03],
+            rgba=[0.9, 0.3, 0.1, 1],
+        )
     # Floor marks every 100 mm ahead of the stand's front foot, to read travel off the clip.
     for index in range(3):
         world.add_geom(type=box, size=[0.004, 0.33, 0.0005], pos=[0.245 + 0.1 * index, 0, 0.0005],

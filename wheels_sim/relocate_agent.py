@@ -118,6 +118,26 @@ class RelocateTools(RobotTools):
                                data=report, cameras=cameras)
 
 
+class Usage:
+    """Token totals for one agent run, read from each Gemini response."""
+
+    def __init__(self) -> None:
+        self.requests = self.input = self.output = self.thought = self.total = 0
+
+    def add(self, response) -> None:
+        self.requests += 1
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self.input += usage.total_input_tokens or 0
+            self.output += usage.total_output_tokens or 0
+            self.thought += usage.total_thought_tokens or 0
+            self.total += usage.total_tokens or 0
+
+    def line(self) -> str:
+        return (f"GEMINI USAGE: {self.requests} requests, {self.input} input tokens, "
+                f"{self.output} output, {self.thought} thinking, {self.total} total")
+
+
 def load_key() -> None:
     """Take GEMINI_API_KEY from the untracked .env at the repo root when it is not set."""
     if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
@@ -161,6 +181,7 @@ async def run(task: str, model: str, cameras: list[str], bar_mm: float, max_turn
             pending = [{"type": "user_input", "content": [{"type": "text", "text": task}]}]
             continuation: dict[str, str] = {}
             instructions = instructions + " Robot context: " + json.dumps(await robot.context())
+            usage = Usage()
             async with genai.Client().aio as client:
                 for turn_number in range(1, max_turns + 1):
                     observation = await adapter.observe(wait_for_recovery=True)
@@ -169,6 +190,7 @@ async def run(task: str, model: str, cameras: list[str], bar_mm: float, max_turn
                         client, model=model, stream=False, system_instruction=instructions,
                         tools=adapter.tools, store=True, input=pending, **continuation,
                     )
+                    usage.add(response)
                     turn = await adapter.execute(response, expected_revisions=observation.revisions)
                     for result in turn.results:
                         print(f"[turn {turn_number}] {result.call.name}"
@@ -177,6 +199,7 @@ async def run(task: str, model: str, cameras: list[str], bar_mm: float, max_turn
                     pending = turn.messages
                     if robot.finish_reason is not None:
                         print("FINISHED:", robot.finish_reason)
+                        print(usage.line(), flush=True)
                         return
                     if not turn.results:
                         print("MODEL:", response.output_text or "")
@@ -185,6 +208,7 @@ async def run(task: str, model: str, cameras: list[str], bar_mm: float, max_turn
                         print("Stopped after a hard fault.")
                         return
             print(f"Stopped after {max_turns} turns without finish.")
+            print(usage.line(), flush=True)
 
 
 if __name__ == "__main__":
