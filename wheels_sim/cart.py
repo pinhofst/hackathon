@@ -59,6 +59,11 @@ class CartSettings:
     peg_y_meters: float = _env("PEG_Y", 0.12)
     peg_spacing_meters: float = _env("PEG_SPACING", 0.24)
     peg_width_meters: float = 0.02
+    # The desk's centre along Y and half its width, for long benches.
+    desk_y_meters: float = _env("DESK_Y", 0.0)
+    desk_half_width_meters: float = _env("DESK_HALF_WIDTH", 0.6)
+    # More cubes on the desk: "x,y;x,y" in metres ahead of / left of the arm base.
+    extra_objects: str = os.environ.get("WHEELS_EXTRA_OBJECTS", "")
     # A cube on the desk for the fetch demo, ahead of the arm base; 0 leaves it out.
     # The arm's reach at desk height ends near 0.48 m.
     object_distance_meters: float = _env("OBJECT_DISTANCE", 0.54)
@@ -185,6 +190,14 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
             top_z = settings.top_height_meters + settings.desk_rise_meters
             world.add_geom(name="platform", type=box, size=[0.09, 0.09, top_z / 2], rgba=[0.85, 0.82, 0.75, 1],
                            pos=[arm_x + settings.object_distance_meters, settings.object_y_meters, top_z / 2])
+        if settings.basket_x_meters or settings.basket_y_meters:
+            # A second stool with the drop-off marker on top.
+            top_z = settings.top_height_meters + settings.desk_rise_meters
+            world.add_geom(name="basket_stool", type=box, size=[0.09, 0.09, top_z / 2], rgba=[0.85, 0.82, 0.75, 1],
+                           pos=[arm_x + settings.basket_x_meters, settings.basket_y_meters, top_z / 2])
+            world.add_geom(name="basket", type=box, size=[0.045, 0.045, 0.001], contype=0, conaffinity=0,
+                           pos=[arm_x + settings.basket_x_meters, settings.basket_y_meters, top_z + 0.001],
+                           rgba=[0.2, 0.6, 0.9, 1])
         world.add_camera(name="behind", pos=[arm_x - 0.75, 0.0, 1.15], xyaxes=[0, -1, 0, 0.64, 0, 0.77], fovy=52)
         world.add_camera(name="clip", pos=[0.25, -1.05, 0.75], xyaxes=[1, 0, 0, 0, 0.42, 0.91], fovy=50)
         for index in range(3):
@@ -192,9 +205,13 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
                            rgba=[1.0, 0.85, 0.1, 1], contype=0, conaffinity=0)
         return
     edge = arm_x + settings.desk_edge_meters
-    world.add_geom(name="desk", type=box, size=[0.30, 0.60, 0.015],
-                   pos=[edge + 0.30, 0, desk_top - 0.015], rgba=[0.85, 0.82, 0.75, 1])
-    for y in (0.55, -0.55):
+    half_width = settings.desk_half_width_meters
+    world.add_geom(name="desk", type=box, size=[0.30, half_width, 0.015],
+                   pos=[edge + 0.30, settings.desk_y_meters, desk_top - 0.015], rgba=[0.85, 0.82, 0.75, 1])
+    # A camera behind and above a low bench, for the box travelling along it.
+    world.add_camera(name="bench", pos=[arm_x - 0.95, settings.desk_y_meters, 1.05],
+                     xyaxes=[0, -1, 0, 0.515, 0, 0.857], fovy=62)
+    for y in (settings.desk_y_meters + half_width - 0.05, settings.desk_y_meters - half_width + 0.05):
         world.add_geom(type=box, size=[0.02, 0.02, (desk_top - 0.03) / 2],
                        pos=[edge + 0.04, y, (desk_top - 0.03) / 2],
                        rgba=[0.3, 0.3, 0.3, 1], contype=0, conaffinity=0)
@@ -242,6 +259,13 @@ def add_object(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     block.add_freejoint()
     block.add_geom(name="object", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half_w, half_w, half_h],
                    mass=0.03 if settings.object_height_meters < 0.05 else 0.08, rgba=[0.2, 0.75, 0.3, 1], friction=[1.5, 0.02, 0.0002], condim=4)
+    colours = ([0.85, 0.2, 0.2, 1], [0.95, 0.75, 0.1, 1], [0.6, 0.3, 0.8, 1])
+    for index, pair in enumerate(filter(None, settings.extra_objects.split(";")), start=1):
+        x, y = (float(value) for value in pair.split(","))
+        extra = spec.worldbody.add_body(name=f"object{index}", pos=[settings.arm_offset_meters + x, y, desk_top + half_h])
+        extra.add_freejoint()
+        extra.add_geom(name=f"object{index}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half_w, half_w, half_h], mass=0.03,
+                       rgba=colours[(index - 1) % len(colours)], friction=[1.5, 0.02, 0.0002], condim=4)
 
 
 class CartMonitor:
@@ -253,6 +277,7 @@ class CartMonitor:
         self._settings = asdict(settings)
         names = [model.body(index).name for index in range(model.nbody)]
         self._object = model.body("object").id if "object" in names else None
+        self._objects = [model.body(name).id for name in names if name.startswith("object")]
         self._base = next(model.body(name).id for name in names if name.endswith("base_link"))
         geoms = [model.geom(index).name for index in range(model.ngeom)]
         self._basket = model.geom("basket").id if "basket" in geoms else None
@@ -265,6 +290,10 @@ class CartMonitor:
             offset = data.xpos[self._object] - data.xpos[self._base]
             local = data.xmat[self._base].reshape(3, 3).T @ offset
             state["object_in_arm_frame"] = [round(float(value), 4) for value in local]
+            rotation = data.xmat[self._base].reshape(3, 3).T
+            state["objects_in_arm_frame"] = [
+                [round(float(value), 4) for value in rotation @ (data.xpos[body] - data.xpos[self._base])]
+                for body in self._objects]
         if self._basket is not None:
             offset = data.geom_xpos[self._basket] - data.xpos[self._base]
             local = data.xmat[self._base].reshape(3, 3).T @ offset

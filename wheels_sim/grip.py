@@ -142,6 +142,8 @@ async def place_clear(arm, moving, tucked: list[float], target: list[float], wid
     tilt, tool, orientation, approach = found
     above = skills._back(tool, approach, skills.PLACE_RETREAT_METERS)
     pan = (await arm.preview_pose(above, orientation)).outcome.pose.joints[0]
+    if (problem := await _unfold(arm, moving, speed)):
+        return {"reachable": True, "problem": f"could not leave the rest pose: {problem}"}
     now = list((await arm.state()).measured_joints)
     high = [tucked[0], tucked[1] - 0.35, *tucked[2:]]
     for joints in ([now[0], *high[1:]], [pan, *high[1:]]):
@@ -166,6 +168,8 @@ async def pick_clear(arm, moving, tucked: list[float], target: list[float], widt
         return {"reachable": False, "shortfall_mm": round(shortfall, 1), "moved": False}
     tilt, tool, orientation, approach = found
     pan = (await arm.preview_pose(skills._back(tool, approach), orientation)).outcome.pose.joints[0]
+    if (problem := await _unfold(arm, moving, speed)):
+        return {"reachable": True, "problem": f"could not leave the rest pose: {problem}"}
     now = list((await arm.state()).measured_joints)
     high = [tucked[0], tucked[1] - 0.35, *tucked[2:]]
     for joints in ([now[0], *high[1:]], [pan, *high[1:]]):
@@ -256,3 +260,18 @@ async def grip_slide(arm, moving, post: tuple[float, float], distance_mm: float,
     here = list((await arm.state()).tool.position)
     await moving.move_to_pose(skills._back(here, last_approach), last_orientation, max_joint_speed=speed)
     return report
+
+
+# For wheels along the arm's Y: a target is comfortable within this far to either side, and
+# the gripped post may sit this far to either side of straight ahead.
+COMFORT_SIDE_METERS = 0.20
+POST_SIDE_LIMIT_METERS = 0.15
+
+
+def slide_to_reach(target: list[float], post: tuple[float, float]) -> float:
+    """How far to roll the base sideways (mm, + is left) so target comes within comfortable reach."""
+    y = target[1]
+    needed = y - math.copysign(COMFORT_SIDE_METERS, y) if abs(y) > COMFORT_SIDE_METERS + 0.01 else 0.0
+    # After the slide the post is at post_y - needed; keep it inside the grip's window.
+    needed = min(max(needed, post[1] - POST_SIDE_LIMIT_METERS), post[1] + POST_SIDE_LIMIT_METERS)
+    return round(needed * 1000, 1)

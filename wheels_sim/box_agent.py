@@ -46,11 +46,12 @@ APPROACH = RobotToolSpec(
 )
 MOVE = RobotToolSpec(
     name="move_base",
-    description=("Roll the box along its wheels by gripping the table leg: distance_mm > 0 toward the leg, "
-                 "< 0 away from it. Needs an empty gripper. Prefer approach when you have a target point."),
+    description=("Roll the box along its wheels by gripping the table leg. Wheels along X: distance_mm > 0 "
+                 "is toward the leg. Wheels along Y: > 0 is to the arm's left. Needs an empty gripper. "
+                 "Prefer approach when you have a target point."),
     parameters_schema={
         "type": "object",
-        "properties": {"distance_mm": {"type": "number", "minimum": -180, "maximum": 180}},
+        "properties": {"distance_mm": {"type": "number", "minimum": -300, "maximum": 300}},
         "required": ["distance_mm"],
         "additionalProperties": False,
     },
@@ -69,16 +70,21 @@ PLACE = RobotToolSpec(
 OVERVIEW = "sim_overview"
 INSTRUCTIONS = (
     "You control an SO-101 arm mounted on the lid of a storage box with wheels and no motors. The wheels "
-    "roll only along the arm's forward axis (+X). The arm can move the box by gripping a fixed table leg "
-    "straight ahead: the approach and move_base tools do that. Coordinates are the arm's own frame: +X "
-    "forward, +Y left, +Z up, Z=0 the lid. After the box moves forward by d, everything fixed to the room "
-    "has its X smaller by d, so call look again before using coordinates. Call one tool per turn. When the "
-    "task is done, or you cannot proceed, call finish alone with a one-sentence report."
+    "roll along one axis only; look says which. The arm moves the box by gripping a fixed table leg in "
+    "front of it: approach rolls the box until a point is within reach, move_base rolls it a given "
+    "distance (for wheels along Y, positive is to the arm's left). Coordinates are the arm's own frame: "
+    "+X forward, +Y left, +Z up, Z=0 the lid. After the box moves, everything fixed to the room shifts "
+    "the other way in this frame, so call look again before using coordinates. The gripper cannot grip "
+    "the leg while holding an object: to carry an object further than the arm reaches, place it on the "
+    "lid drop-off, move, then pick it up from the lid. Call one tool per turn. When the task is done, or "
+    "you cannot proceed, call finish alone with a one-sentence report."
 )
 
 
 class BoxTools(RelocateTools):
     post_distance: float | None = None
+    post_side: float = 0.0
+    roll_axis: str = "x"
     holding: bool = False
     before_jpeg: bytes | None = None
     use_judge: bool = True
@@ -114,6 +120,7 @@ class BoxTools(RelocateTools):
         settings = cart.get("settings", {})
         if self.post_distance is None:
             self.post_distance = settings.get("bar_distance_meters", 0.36)
+            self.roll_axis = settings.get("roll_axis") or "x"
         return cart, settings
 
     async def _look(self, _arguments) -> tuple[dict, bool]:
@@ -124,15 +131,23 @@ class BoxTools(RelocateTools):
             "object_centre_mm": [round(v * 1000) for v in cart["object_in_arm_frame"]],
             "object_edge_mm": round(settings["object_width_meters"] * 1000),
             "lid_drop_off_release_mm": [round(settings["tray_x_meters"] * 1000), round(settings["tray_y_meters"] * 1000), 40],
-            "table_leg_ahead_mm": round(self.post_distance * 1000),
+            "table_leg_mm": [round(self.post_distance * 1000), round(self.post_side * 1000)],
+            "wheels_roll_along": "X, forward and back" if self.roll_axis == "x" else "Y, left and right",
             "gripper_holding": self.holding,
-            "source": "simulator ground truth for the object; the leg distance is the skill's own estimate",
+            "source": "simulator ground truth for objects; the leg position is the skill's own estimate",
+            **({"basket_release_mm": [round(cart["basket_in_arm_frame"][0] * 1000), round(cart["basket_in_arm_frame"][1] * 1000),
+                                      round(cart["basket_in_arm_frame"][2] * 1000) + 30]} if "basket_in_arm_frame" in cart else {}),
         }, False
 
     async def _grip_move(self, distance_mm: float) -> dict:
         _, settings = self._settings()
-        report = await grip.grip_relocate(self.station.arm(self.arm), self.lease.arm(self.arm), self.post_distance,
-                                          distance_mm, width=settings.get("leg_width_meters", 0.04))
+        arm, moving, width = self.station.arm(self.arm), self.lease.arm(self.arm), settings.get("leg_width_meters", 0.04)
+        if self.roll_axis == "y":
+            report = await grip.grip_slide(arm, moving, (self.post_distance, self.post_side), distance_mm, width=width)
+            if "post_now_mm" in report:
+                self.post_distance, self.post_side = (value / 1000 for value in report["post_now_mm"])
+            return report
+        report = await grip.grip_relocate(arm, moving, self.post_distance, distance_mm, width=width)
         self.post_distance = report["post_distance_mm"] / 1000
         return report
 
@@ -141,11 +156,15 @@ class BoxTools(RelocateTools):
             return {"error": "the gripper is holding something"}, True
         self._settings()
         point = [float(arguments[name]) / 1000 for name in ("x_mm", "y_mm", "z_mm")]
-        distance = grip.travel_to_reach(point, self.post_distance)
-        if distance < 5:
-            return {"moved_mm": 0.0, "note": "the point is already within reach, or the leg is too near to pull further"}, False
+        sideways = self.roll_axis == "y"
+        distance = (grip.slide_to_reach(point, (self.post_distance, self.post_side)) if sideways
+                    else grip.travel_to_reach(point, self.post_distance))
+        if abs(distance) < 5:
+            return {"moved_mm": 0.0, "note": "the point is already within reach, or the leg is at the end of the grip's range"}, False
         report = await self._grip_move(distance)
-        report["point_now_mm"] = [round(point[0] * 1000 - report["moved_mm"]), round(point[1] * 1000), round(point[2] * 1000)]
+        moved = report["moved_mm"]
+        report["point_now_mm"] = ([round(point[0] * 1000), round(point[1] * 1000 - moved), round(point[2] * 1000)] if sideways
+                                  else [round(point[0] * 1000 - moved), round(point[1] * 1000), round(point[2] * 1000)])
         return report, not report["reached"]
 
     async def _move(self, arguments) -> tuple[dict, bool]:
