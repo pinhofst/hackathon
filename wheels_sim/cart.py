@@ -87,6 +87,56 @@ class CartSettings:
     # Where fetched things go: a spot on the stand top, in the arm's frame (x, y).
     tray_x_meters: float = _env("TRAY_X", 0.0)
     tray_y_meters: float = _env("TRAY_Y", -0.17)
+    # 1 replaces the fixed leg with a partner: a second wheeled box (rolls along X only) whose
+    # 40 mm post, at its near end, stands bar_distance_meters ahead of the arm base. Nothing is
+    # fixed. Both bases have brakes, set from brakes.json in the socket directory.
+    partner: int = int(_env("PARTNER", 0))
+    partner_mass_kilograms: float = _env("PARTNER_MASS", 5.0)
+    partner_frictionloss_newtons: float = _env("PARTNER_FRICTIONLOSS", 2.0)
+    partner_length_meters: float = _env("PARTNER_LENGTH", 0.55)
+    brake_newtons: float = _env("BRAKE", 60.0)
+
+
+BRAKES_FILE = "brakes.json"
+
+
+def add_partner(spec: mujoco.MjSpec, settings: CartSettings) -> None:
+    """A second wheeled box ahead of the arm, carrying a post at its near end; no motors, no arm.
+
+    Only the post collides, so the gripper can work above the partner's lid without touching it.
+    """
+    box, cylinder = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
+    visual = {"contype": 0, "conaffinity": 0}
+    half_post = settings.leg_width_meters / 2
+    post_x = settings.arm_offset_meters + settings.bar_distance_meters
+    near = post_x - half_post
+    half_l, half_w, top = settings.partner_length_meters / 2, 0.19, settings.top_height_meters
+    partner = spec.worldbody.add_body(name="partner", pos=[near + half_l, 0, 0])
+    partner.explicitinertial = True
+    partner.mass = settings.partner_mass_kilograms
+    partner.ipos = [0, 0, top / 2]
+    partner.inertia = [0.2, 0.2, 0.2]
+    partner.add_joint(name="partner_x", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[1, 0, 0],
+                      damping=settings.damping, frictionloss=settings.partner_frictionloss_newtons)
+    partner.add_geom(type=box, size=[half_l, half_w, 0.01], pos=[0, 0, top - 0.01], rgba=[0.9, 0.85, 0.75, 1], **visual)
+    partner.add_geom(type=box, size=[half_l - 0.01, half_w - 0.01, (top - 0.06) / 2], pos=[0, 0, 0.04 + (top - 0.06) / 2],
+                     rgba=[0.95, 0.8, 0.6, 0.45], **visual)
+    for x in (half_l - 0.06, -half_l + 0.06):
+        for y in (half_w - 0.04, -half_w + 0.04):
+            partner.add_geom(type=cylinder, size=[0.02, 0.012, 0], pos=[x, y, 0.02], quat=[0.7071, 0.7071, 0, 0],
+                             rgba=[0.15, 0.15, 0.15, 1], **visual)
+    partner.add_geom(name="bar", type=box, size=[half_post, half_post, 0.375], pos=[-half_l + half_post, 0, 0.375],
+                     rgba=[0.9, 0.3, 0.1, 1])
+    world = spec.worldbody
+    # Floor marks every 100 mm, with a longer one every 500 mm, to read both bases' travel.
+    for index in range(-4, 16):
+        long = index % 5 == 0
+        world.add_geom(type=box, size=[0.004 if not long else 0.006, 0.40 if long else 0.30, 0.0005],
+                       pos=[0.1 * index, 0, 0.0005], rgba=[1.0, 0.85, 0.1, 1], **visual)
+    # Side view of both bases and the floor marks.
+    world.add_camera(name="pair", pos=[0.55, -2.05, 0.75], xyaxes=[1, 0, 0, 0, 0.26, 0.966], fovy=45)
+    world.add_camera(name="behind", pos=[settings.arm_offset_meters - 0.75, 0.0, 1.15],
+                     xyaxes=[0, -1, 0, 0.64, 0, 0.77], fovy=52)
 
 
 def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
@@ -175,6 +225,9 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
     box = mujoco.mjtGeom.mjGEOM_BOX
     arm_x = settings.arm_offset_meters
     desk_top = settings.top_height_meters + settings.desk_rise_meters
+    if settings.partner:
+        add_partner(spec, settings)
+        return
     if settings.anchor == "leg":
         # One fixed table leg from the floor to above the arm; the gripper hooks behind it.
         half = settings.leg_width_meters / 2
@@ -285,10 +338,40 @@ class CartMonitor:
         self._base = next(model.body(name).id for name in names if name.endswith("base_link"))
         geoms = [model.geom(index).name for index in range(model.ngeom)]
         self._basket = model.geom("basket").id if "basket" in geoms else None
+        joints = [model.joint(index).name for index in range(model.njnt)]
+        self._partner = int(model.joint("partner_x").qposadr[0]) if "partner_x" in joints else None
+        self._model, self._steps, self._brake_newtons = model, 0, settings.brake_newtons
+        self._brakes_path = directory / BRAKES_FILE
+        # Each base's dofs and their free-rolling frictionloss; a brake raises them to brake_newtons.
+        self._dofs = {"a": [int(model.joint(n).dofadr[0]) for n in ("cart_x", "cart_y", "cart_yaw")]}
+        if self._partner is not None:
+            self._dofs["b"] = [int(model.joint("partner_x").dofadr[0])]
+        self._free = {k: [float(model.dof_frictionloss[d]) for d in v] for k, v in self._dofs.items()}
+        self._brakes = {k: False for k in self._dofs}
+        if self._partner is not None:
+            self._set_brakes({"a": False, "b": True})
+
+    def _set_brakes(self, wanted: dict) -> None:
+        for key, dofs in self._dofs.items():
+            locked = bool(wanted.get(key, self._brakes[key]))
+            for dof, free in zip(dofs, self._free[key]):
+                # The yaw dof's friction is a torque: scale the brake by the caster radius as add_cart does.
+                scale = 1.0 if self._model.jnt_type[self._model.dof_jntid[dof]] == mujoco.mjtJoint.mjJNT_SLIDE else 0.22
+                self._model.dof_frictionloss[dof] = self._brake_newtons * scale if locked else free
+            self._brakes[key] = locked
 
     def write(self, data: mujoco.MjData) -> None:
+        self._steps += 1
+        if self._partner is not None and self._steps % 20 == 0:
+            try:
+                self._set_brakes(json.loads(self._brakes_path.read_text()))
+            except (OSError, ValueError):
+                pass
         x, y, yaw = (float(data.qpos[a]) for a in self._addresses)
         state = {"x": x, "y": y, "yaw": yaw, "time": float(data.time), "settings": self._settings}
+        if self._partner is not None:
+            state["partner_x"] = float(data.qpos[self._partner])
+            state["brakes"] = dict(self._brakes)
         if self._object is not None:
             # The block in the arm's base frame, which is what RUA calls the world frame.
             offset = data.xpos[self._object] - data.xpos[self._base]
