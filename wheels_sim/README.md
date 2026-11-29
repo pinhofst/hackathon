@@ -152,6 +152,20 @@ $CLIENT real_test.py push --real --taught taught_grasp.json --width-mm 50 --exec
 The claw closes, touches the post's near face and extends 30 mm; the base rolls back. In
 simulation a 40 mm push moved the box 35.5 mm with no yaw.
 
+With Gemini issuing the strokes (the event's requirement), from the same taught pose:
+
+```sh
+TASK="Push the box 60 mm back from the table leg in two pushes of 30 mm, then report."
+$CLIENT real_agent.py "$TASK" --taught taught_grasp.json --width-mm 50 --camera <cam> --real            # rehearsal: plans only
+$CLIENT real_agent.py "$TASK" --taught taught_grasp.json --width-mm 50 --camera <cam> --real --execute
+```
+
+Its tools are `push_off` and `pull_in`, at most three strokes a run. In simulation: two 30 mm
+pushes on a leg off to one side read 54.8 mm by joints but moved the box 33.2 mm, because only
+the part of the push along the wheels rolls it, so trust the floor tape, not the joints. A
+push needs the leg at least about 320 mm from the arm's base; nearer than that it is refused.
+Dead ahead, a 40 mm pull moved the box 39.0 mm.
+
 The taught pose carries the distance, the sideways offset, the gripper's angle and the arm's
 calibration in one go. In simulation a taught grasp pulled the box 58.9 mm for 60 asked.
 
