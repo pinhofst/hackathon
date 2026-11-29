@@ -27,7 +27,8 @@ async def main(target_mm: tuple[float, float]) -> None:
             options = {}
             if settings.get("anchor") == "leg":
                 # Tall, wide anchors: push with the finger's flat side, which needs less room.
-                options = {"modes": ("side", "side-flipped"), "peg_half_width": settings["leg_width_meters"] / 2}
+                options = {"modes": ("side", "side-flipped"), "peg_half_width": settings["leg_width_meters"] / 2,
+                           "probe": False}  # the fore-aft probe is tuned for 20 mm pegs
             if settings.get("roll_axis"):
                 options["roll_axis"] = settings["roll_axis"]
             report = await travel(worm, pegs, arm_in_cart, (target_mm[0] / 1000, target_mm[1] / 1000), **options)

@@ -45,9 +45,11 @@ TRAVEL = RobotToolSpec(
     name="travel_sideways",
     description=(
         "Roll the base along the desk edge by pushing on the fixed pegs. distance_mm > 0 moves "
-        "the base to the arm's left (+Y), < 0 to its right. The skill plans its own strokes, "
-        "checks its position from joint state after each one and corrects. It needs an empty "
-        "gripper. The result gives the estimated position reached and why it stopped."
+        "the base to the arm's left (+Y), < 0 to its right. One call can cover 600 mm. The skill "
+        "plans its own strokes, checks its position by touch after each one, re-localises and "
+        "retries when a stroke misses. It needs an empty gripper. The result says whether it "
+        "reached the target, the estimated base position, remaining_along_desk_mm and why it "
+        "stopped; if it stopped short, call it again with the remaining distance."
     ),
     parameters_schema={
         "type": "object",
@@ -78,9 +80,11 @@ INSTRUCTIONS = (
     "Coordinates are the arm's own frame: +X forward toward the desk, +Y to the arm's left, +Z "
     "up. The arm reaches points up to about 400 mm from its base, and works best on targets "
     "within about 150 mm to either side of straight ahead. Anything further along the desk needs "
-    "the base moved first: travel_sideways rolls the base along the desk. After the base moves "
-    "left by d, everything on the desk has its Y smaller by d, so call look again before using "
-    "coordinates. The gripper cannot push pegs while holding something: to carry an object along "
+    "the base moved first: travel_sideways rolls the base along the desk. Travel only as far as "
+    "needed: choose distance_mm so the next target's Y ends up between -100 and +100 mm (a "
+    "target at Y = 380 mm needs about 300 to 380 mm). After the base moves left by d, everything "
+    "on the desk has its Y smaller by d, so call look again before using coordinates. If pick "
+    "or place reports a shortfall, travel a little more toward the target and try again. The gripper cannot push pegs while holding something: to carry an object along "
     "the desk, place it on the tray on the stand, travel, then pick it up from the tray. Call "
     "one tool per turn. When the task is done, or you cannot proceed, call finish alone with a "
     "one-sentence report."
@@ -150,14 +154,22 @@ class MobileTools(RelocateTools):
                 for i in range(int(settings["peg_count"]))]
         if not pegs:
             return {"error": "this scene has no pegs to push on"}, True
-        target = (0.0, self.position[1] + distance)
-        report = await travel(self.worm, pegs, arm_in_cart, target, start=self.position)
+        start = self.position
+        target = (0.0, start[1] + distance)
+        report = await travel(self.worm, pegs, arm_in_cart, target, start=start)
+        # The estimate (X from touch, Y from the pushed peg) carries over to the next call.
         self.position = tuple(v / 1000 for v in report["estimated_position_mm"])
-        brief = {key: value for key, value in report.items() if key != "log"}
+        brief = {key: value for key, value in report.items() if key not in ("log", "target_mm")}
+        brief["requested_mm"] = round(distance * 1000)
+        brief["moved_along_desk_mm"] = round((self.position[1] - start[1]) * 1000)
         brief["peak_joint_effort_percent"] = max(
             (max(entry["peak_efforts_percent"].values()) for entry in report["log"] if entry.get("peak_efforts_percent")),
             default=0.0)
         arrived = abs(self.position[1] - target[1]) <= 0.04
+        if not arrived:
+            brief["next"] = ("stopped short: call look, then travel_sideways again with about "
+                             f"{brief['remaining_along_desk_mm']:.0f} mm, or work from here if the "
+                             "target is already within reach")
         return brief, not arrived
 
     async def _pick(self, arguments) -> tuple[dict, bool]:
