@@ -57,7 +57,11 @@ async def grip_relocate(arm, moving, post_distance: float, distance_mm: float, *
     if found is None:
         return {**report, "reached": False, "stopped_because": f"the post is out of reach by {shortfall:.0f} mm"}
     tilt, tool, orientation, approach = found
-    end = [tool[0] - distance_mm / 1000, tool[1], tool[2]]
+    # Pull along the line from the pan axis through the tool: the arm works in a vertical plane
+    # through that axis, so only along it can the gripper keep its direction while it moves.
+    heading = math.atan2(tool[1], tool[0] - carry.PAN_AXIS_X)
+    along = (math.cos(heading), math.sin(heading))
+    end = [tool[0] - along[0] * distance_mm / 1000, tool[1] - along[1] * distance_mm / 1000, tool[2]]
     if await skills._error_mm(arm, end, orientation) > 3.0:
         return {**report, "reached": False,
                 "stopped_because": "the far end of that stroke is out of reach; ask for a shorter move"}
@@ -78,7 +82,8 @@ async def grip_relocate(arm, moving, post_distance: float, distance_mm: float, *
     steps = max(1, math.ceil(abs(distance_mm) / 1000 / STEP_METERS))
     reason, peak = "reached the requested distance", 0.0
     for index in range(1, steps + 1):
-        target = [start[0] - distance_mm / 1000 * index / steps, start[1], start[2]]
+        travel_now = distance_mm / 1000 * index / steps
+        target = [start[0] - along[0] * travel_now, start[1] - along[1] * travel_now, start[2]]
         moved = await moving.move_to_pose(target, orientation, max_joint_speed=speed)
         loads = await _loads()
         peak = max(peak, max(loads.values(), default=0.0))
@@ -91,7 +96,8 @@ async def grip_relocate(arm, moving, post_distance: float, distance_mm: float, *
             break
     state = await arm.state()
     held = (state.gripper_opening or 0.0) > HOLDING_OPENING
-    travel = (start[0] - state.tool.position[0]) * 1000 if held else 0.0
+    here = state.tool.position
+    travel = ((start[0] - here[0]) * along[0] + (start[1] - here[1]) * along[1]) * 1000 if held else 0.0
     if not held:
         reason = "the post slipped out of the gripper"
     report.update(moved_mm=round(travel, 1), post_distance_mm=round((post_distance - travel / 1000) * 1000, 1),
@@ -105,3 +111,69 @@ async def grip_relocate(arm, moving, post_distance: float, distance_mm: float, *
         here = list((await arm.state()).tool.position)
         await moving.move_to_pose(skills._back(here, approach), orientation, max_joint_speed=speed)
     return report
+
+
+# How far from the pan axis a pick is comfortable, and how near a gripped post may come.
+COMFORT_REACH_METERS = 0.33
+NEAREST_POST_METERS = 0.25
+
+
+def travel_to_reach(target: list[float], post_distance: float) -> float:
+    """How far to pull the base (mm, along +X) so target comes within comfortable reach.
+
+    Zero when it already is. Limited by how near the gripped post may come.
+    """
+    ahead = target[0] - carry.PAN_AXIS_X
+    reach_ahead = math.sqrt(max(COMFORT_REACH_METERS ** 2 - target[1] ** 2, 0.0))
+    needed = max(0.0, ahead - reach_ahead)
+    return round(min(needed, max(0.0, post_distance - NEAREST_POST_METERS)) * 1000, 1)
+
+
+async def place_clear(arm, moving, tucked: list[float], target: list[float], width: float = 0.03,
+                      speed: float = 0.6) -> dict:
+    """Release a held object at target, tucking the arm in before it turns.
+
+    With a tall post just ahead, swinging an extended arm across the front hits it; the
+    arm first folds to a high tucked pose, turns there, then reaches out to the target.
+    """
+    found, shortfall = await carry._plan(arm, target, width, skills.PLACE_RETREAT_METERS)
+    if found is None:
+        return {"reachable": False, "shortfall_mm": round(shortfall, 1), "moved": False}
+    tilt, tool, orientation, approach = found
+    above = skills._back(tool, approach, skills.PLACE_RETREAT_METERS)
+    pan = (await arm.preview_pose(above, orientation)).outcome.pose.joints[0]
+    now = list((await arm.state()).measured_joints)
+    high = [tucked[0], tucked[1] - 0.35, *tucked[2:]]
+    for joints in ([now[0], *high[1:]], [pan, *high[1:]]):
+        moved = await moving.move_to_joints(joints, max_joint_speed=speed)
+        if not moved.completed:
+            return {"reachable": True, "released": False, "problem": moved.detail}
+    for position, pace in ((above, speed), (tool, 0.4)):
+        moved = await moving.move_to_pose(position, orientation, max_joint_speed=pace)
+        if not moved.completed:
+            return {"reachable": True, "released": False, "problem": moved.detail}
+    held = ((await arm.state()).gripper_opening or 0.0) > HOLDING_OPENING
+    await moving.set_gripper(1.0)
+    await moving.move_to_pose(above, orientation, max_joint_speed=0.4)
+    return {"reachable": True, "released": True, "was_holding_at_release": held, "tilt_degrees": tilt}
+
+
+async def pick_clear(arm, moving, tucked: list[float], target: list[float], width: float = 0.03,
+                     speed: float = 0.6) -> dict:
+    """Grasp an object at target, tucking the arm in before it turns toward it (see place_clear)."""
+    found, shortfall = await carry._plan(arm, target, width, skills.RETREAT_METERS)
+    if found is None:
+        return {"reachable": False, "shortfall_mm": round(shortfall, 1), "moved": False}
+    tilt, tool, orientation, approach = found
+    pan = (await arm.preview_pose(skills._back(tool, approach), orientation)).outcome.pose.joints[0]
+    now = list((await arm.state()).measured_joints)
+    high = [tucked[0], tucked[1] - 0.35, *tucked[2:]]
+    for joints in ([now[0], *high[1:]], [pan, *high[1:]]):
+        moved = await moving.move_to_joints(joints, max_joint_speed=speed)
+        if not moved.completed:
+            return {"reachable": True, "holding": False, "problem": moved.detail}
+    plan = skills.GraspPlan(tilt, tool, orientation, approach, tool, orientation, approach)
+    # Open only as wide as the object needs: a fully open jaw dips below the tool at shallow
+    # tilts and brushes the surface, which is enough to push a light base away.
+    opening = min(1.0, max(0.3, (width * 1000 + 6) / 70))
+    return {"reachable": True, **await skills.pick(arm, moving, plan, opening)}

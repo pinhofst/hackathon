@@ -100,10 +100,10 @@ async def _move(moving, position, orientation, speed) -> str | None:
     return None if result.completed else (result.detail or str(result.outcome))
 
 
-async def pick(arm, moving, plan: GraspPlan) -> dict:
+async def pick(arm, moving, plan: GraspPlan, opening: float = 1.0) -> dict:
     """Open, come in along the approach, close, back out. Reports whether the gripper holds something."""
     approach = plan.grasp_approach
-    await moving.set_gripper(1.0)
+    await moving.set_gripper(opening)
     for position, speed in ((_back(plan.grasp, approach), TRANSIT), (plan.grasp, SLOW)):
         if (problem := await _move(moving, position, plan.grasp_orientation, speed)):
             return {"holding": False, "problem": problem}

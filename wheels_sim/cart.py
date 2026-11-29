@@ -76,8 +76,8 @@ class CartSettings:
     anchor: str = os.environ.get("WHEELS_ANCHOR", "desk")
     leg_width_meters: float = _env("LEG_WIDTH", 0.04)
     # Where fetched things go: a spot on the stand top, in the arm's frame (x, y).
-    tray_x_meters: float = 0.0
-    tray_y_meters: float = -0.17
+    tray_x_meters: float = _env("TRAY_X", 0.0)
+    tray_y_meters: float = _env("TRAY_Y", -0.17)
 
 
 def add_cart(spec: mujoco.MjSpec, settings: CartSettings) -> mujoco.MjsBody:
@@ -180,6 +180,11 @@ def add_desk(spec: mujoco.MjSpec, settings: CartSettings) -> None:
                            pos=[arm_x + settings.bar_distance_meters, 0, 0.375], rgba=[0.9, 0.3, 0.1, 1])
         world.add_geom(type=box, size=[0.35, 0.30, 0.012], pos=[arm_x + settings.bar_distance_meters + 0.31, 0.26, 0.762],
                        rgba=[0.85, 0.82, 0.75, 0.5], contype=0, conaffinity=0)
+        if settings.object_distance_meters > 0 and not settings.object_on_floor:
+            # A stool-like platform for the object, its top a little above the lid.
+            top_z = settings.top_height_meters + settings.desk_rise_meters
+            world.add_geom(name="platform", type=box, size=[0.09, 0.09, top_z / 2], rgba=[0.85, 0.82, 0.75, 1],
+                           pos=[arm_x + settings.object_distance_meters, settings.object_y_meters, top_z / 2])
         world.add_camera(name="behind", pos=[arm_x - 0.75, 0.0, 1.15], xyaxes=[0, -1, 0, 0.64, 0, 0.77], fovy=52)
         world.add_camera(name="clip", pos=[0.25, -1.05, 0.75], xyaxes=[1, 0, 0, 0, 0.42, 0.91], fovy=50)
         for index in range(3):
