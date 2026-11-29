@@ -11,6 +11,7 @@ Frames: +X forward from the arm base, +Z up, Z=0 the arm's mounting surface.
 import asyncio
 import json
 import math
+import os
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -23,7 +24,9 @@ from hebbian_rua.client.contract.station_api import (
 )
 
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
-STATE_URL = "http://127.0.0.1:8792/state"
+# The same variables the SDK and restart_sim.sh read, so a second instance needs no code change.
+STATE_URL = os.environ.get("HEBBIAN_STATION_URL", "http://127.0.0.1:8792").rstrip("/") + "/state"
+SOCKETS = Path(os.environ.get("WHEELS_SOCKETS", "/tmp/hebbian-station"))
 # Jaws along the bar (world Y) so both closed fingers bear on it with their flat sides;
 # the load goes into the wrist, not the weak gripper servo.
 HOOK = GraspOrientation(approach=NamedApproach.down, jaw_yaw_radians=math.pi / 2)
@@ -72,7 +75,7 @@ def read_raw_state() -> dict:
         return json.load(reply)["arms"][0]
 
 
-def read_cart(directory: Path = Path("/tmp/hebbian-station")) -> dict | None:
+def read_cart(directory: Path = SOCKETS) -> dict | None:
     try:
         return json.loads((directory / "cart_state.json").read_text())
     except (OSError, ValueError):
