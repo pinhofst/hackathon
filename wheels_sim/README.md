@@ -75,6 +75,37 @@ overview images. Clip: `results/fetch_sim_clip.mp4` (2x speed, model thinking ti
   reach the arm's base height or higher. Straight-down reach at the hook height is 140-285 mm
   from the base, so one anchor gives about 120 mm of travel and the bar starts about 250 mm ahead.
 
+## Before the real arm
+
+What the hardening does (all tested in simulation only):
+
+- **Effort guard.** `Inchworm.stroke` checks joint load after every 15 mm step and stops,
+  lifts off and says why once any joint passes `effort_limit_percent` (default 60 % of rated);
+  `relocate` reports "effort limit" and does not retry. 100 mm stroke: at 12 N it stopped after
+  2 steps (wrist_flex 64 %, stand moved 10 mm); at 5 N it completed (40 %).
+- **Short first stroke.** `relocate(..., first_stroke_mm=30)` probes with 30 mm and continues
+  only if the fingers engaged and stayed under the limit. relocate(100): 5 N reached 97.9 mm
+  (true 93.8); 12 N stopped inside the probe (true 7.7 mm).
+- **Bar by touch.** `Inchworm.find_bar()` lands the closed gripper at 280 mm and drags inward in
+  4 mm steps until wrist_flex load reaches 12 %. Bar at 250 / 220 mm: found 245.8 / 215.8 (it
+  reads about 4 mm near), stand moved 0.2-0.3 mm. Bar at 600 mm: "no bar found". Bar at 275 mm:
+  fingers land on top, reported, no drag. `test_find_bar.py`.
+- **Unfold elbow first.** Swinging the wrist first swept the fingers into a bar 220 mm ahead.
+- **No ground truth.** `--no-ground-truth --object-mm X Y Z --tray-mm X Y` on `fetch_agent.py`
+  and `test_fetch.py`: the cube's X is reduced by each relocate's `moved_mm`. test_fetch 125:
+  8 N estimate 3.8 mm off, cube 10.4 mm from the tray centre; 12 N (limit raised to 76 %)
+  3.3 mm off, 19.6 mm. One Gemini run at 8 N: relocate(90), picked, 12.9 mm, judge agreed.
+
+Still simulation-only: the cube's start position (on hardware it must be measured or come from
+a pointing model), caster friction, servo torque and effort calibration, the 12 % contact
+threshold, the 4-8 mm odometry over-read, and the judge's overview camera.
+
+First real test:
+1. Bottle test, arm off: tie a 0.5 L water bottle (about 5 N) to the stand on a string over the
+   desk edge. Go only if 1 L or less starts the stand rolling.
+2. One 30 mm pull with the effort guard at 60 %: `test_relocate.py 30 --stroke`. Hand on the
+   power switch; read the peak efforts before anything longer.
+
 ## Run it
 
 ```sh
