@@ -94,6 +94,20 @@ $CLIENT real_test.py grip-pull --real --anchor-mm 300 --width-mm 40 --execute
 $CLIENT real_test.py hook-pull --real --anchor-mm 250 --width-mm 20 --execute
 ```
 
+If the gripper closes on nothing, the numbers were off (the frame origin is inside the base,
+about 4 cm behind the pan axis, and the post must be dead ahead). Show it the grasp instead:
+
+```sh
+$CLIENT real_test.py limp --real --execute     # motors off: HOLD THE ARM, it will drop
+# by hand: put the open gripper around the post where it should grip, and hold it there
+$CLIENT real_test.py teach --real              # read-only: saves the pose to taught_grasp.json
+$CLIENT real_test.py grip-pull --real --taught taught_grasp.json            # dry run
+$CLIENT real_test.py grip-pull --real --taught taught_grasp.json --execute  # 30 mm pull
+```
+
+The taught pose carries the distance, the sideways offset, the gripper's angle and the arm's
+calibration in one go. In simulation a taught grasp pulled the box 58.9 mm for 60 asked.
+
 What the simulator says to expect, on a model of the wheeled box (guessed size, 5 kg, 2 N to
 roll): `grip-pull` moved the box 29.0 mm for 29.8 mm of tool travel with joint loads under
 20 %; `hook-pull` on a bar moved it 27.1 mm and reported 31.4 mm. `hook-pull --tall` on a leg

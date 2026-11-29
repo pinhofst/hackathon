@@ -11,6 +11,12 @@ moves nothing. Run the steps in order and stop at the first surprise.
   python real_test.py hook-pull  --anchor-mm 250 --width-mm 20 [--tall] [--pull-mm 30] [--execute]
         hook the closed gripper behind a bar (or, with --tall, a leg) and pull
 
+Showing the grasp by hand (best when the post is not dead ahead, or is an odd shape):
+  python real_test.py limp --execute             torque off: HOLD THE ARM, it will drop
+  (put the open gripper around the post exactly where it should grip, and hold it there)
+  python real_test.py teach                      read-only: saves that tool pose to taught_grasp.json
+  python real_test.py grip-pull --taught taught_grasp.json [--pull-mm 30] [--execute]
+
 The station is taken from HEBBIAN_STATION_URL (default http://127.0.0.1:8792). Against a real
 arm the script also needs --real, so a command meant for the simulator cannot move hardware.
 Distances are from the arm base's origin, straight ahead (+X), in millimetres. Heights are
@@ -26,6 +32,7 @@ from hebbian_rua import StationClient
 
 import carry
 import skills
+import grip
 from inchworm import JOINTS, Inchworm, StrokeGeometry, read_cart, read_raw_state, relocate
 
 
@@ -80,7 +87,42 @@ async def ready(station, lease, options) -> bool:
     return True
 
 
+async def teach(station, options) -> None:
+    """Read-only: save where the tool is now, as the grasp to repeat."""
+    arm = await station.arm("arm").state()
+    if arm.tool is None:
+        say("teach", "no tool pose available")
+        return
+    taught = {"position": [round(v, 4) for v in arm.tool.position], "quaternion": [round(v, 5) for v in arm.tool.quaternion]}
+    with open(options.taught or "taught_grasp.json", "w") as handle:
+        json.dump(taught, handle)
+    approach = grip.approach_of(taught["quaternion"])
+    say("taught", {"tool_mm": [round(v * 1000) for v in taught["position"]],
+                   "jaws_point_along": [round(v, 2) for v in approach],
+                   "gripper_opening": arm.gripper_opening, "saved_to": options.taught or "taught_grasp.json"})
+
+
+async def grip_pull_taught(station, lease, options) -> None:
+    arm, moving = station.arm("arm"), lease.arm("arm")
+    with open(options.taught) as handle:
+        taught = json.load(handle)
+    approach = grip.approach_of(taught["quaternion"])
+    say("plan", {"grasp_mm": [round(v * 1000) for v in taught["position"]],
+                 "pre_grasp_mm": [round(v * 1000) for v in skills._back(taught["position"], approach)],
+                 "jaws_point_along": [round(v, 2) for v in approach], "pull_mm": options.pull_mm})
+    if not options.execute:
+        say("dry run", "nothing moved; add --execute")
+        return
+    await Inchworm(station, lease).ensure_enabled()
+    report = await grip.grip_relocate(arm, moving, taught["position"][0], options.pull_mm, speed=options.speed,
+                                      effort_limit=options.effort_limit, taught=taught)
+    say("grip-pull", report)
+
+
 async def grip_pull(station, lease, options) -> None:
+    if options.taught:
+        await grip_pull_taught(station, lease, options)
+        return
     arm, moving = station.arm("arm"), lease.arm("arm")
     width = options.width_mm / 1000
     post = [options.anchor_mm / 1000, 0.0, options.height_mm / 1000]
@@ -157,6 +199,16 @@ async def main(options) -> None:
         if options.step == "state":
             await show_state(station)
             return
+        if options.step == "teach":
+            await teach(station, options)
+            return
+        if options.step == "limp":
+            say("limp", "this turns the motors off; the arm will drop unless someone holds it")
+            if options.execute:
+                say("disable", str((await station.arm("arm").disable()).outcome))
+            else:
+                say("dry run", "nothing changed; add --execute")
+            return
         async with station.holding_lease(f"real test: {options.step}") as lease:
             step = {"ready": ready, "grip-pull": grip_pull, "hook-pull": hook_pull}[options.step]
             await step(station, lease, options)
@@ -165,7 +217,8 @@ async def main(options) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("state", "ready", "grip-pull", "hook-pull"))
+    parser.add_argument("step", choices=("state", "limp", "teach", "ready", "grip-pull", "hook-pull"))
+    parser.add_argument("--taught", default=None, help="file with a grasp shown by hand (written by teach)")
     parser.add_argument("--real", action="store_true", help="allow a station that is not the simulator")
     parser.add_argument("--execute", action="store_true", help="actually move; without it the step is a dry run")
     parser.add_argument("--anchor-mm", type=float, default=300.0, help="anchor centre ahead of the arm base")

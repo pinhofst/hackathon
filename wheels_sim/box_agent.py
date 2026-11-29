@@ -19,6 +19,7 @@ from hebbian_rua import RobotToolSpec, RobotToolResult
 
 import carry
 import grip
+import paddle
 from gemini_config import MODEL
 from inchworm import read_cart
 from judge import judge
@@ -70,9 +71,10 @@ PLACE = RobotToolSpec(
 OVERVIEW = "sim_overview"
 INSTRUCTIONS = (
     "You control an SO-101 arm mounted on the lid of a storage box with wheels and no motors. The wheels "
-    "roll along one axis only; look says which. The arm moves the box by gripping a fixed table leg in "
-    "front of it: approach rolls the box until a point is within reach, move_base rolls it a given "
-    "distance (for wheels along Y, positive is to the arm's left). Coordinates are the arm's own frame: "
+    "roll along one axis only; look says which, and how the arm moves the box: by gripping a fixed table "
+    "leg, or with no anchor by pressing its fingertips on the bench top and dragging. approach rolls the "
+    "box until a point is within reach and is the tool to use before a pick that is out of reach; "
+    "move_base rolls it a given distance and only works with a table leg. Coordinates are the arm's own frame: "
     "+X forward, +Y left, +Z up, Z=0 the lid. After the box moves, everything fixed to the room shifts "
     "the other way in this frame, so call look again before using coordinates. The gripper cannot grip "
     "the leg while holding an object: to carry an object further than the arm reaches, place it on the "
@@ -127,7 +129,11 @@ class BoxTools(RelocateTools):
         cart, settings = self._settings()
         if "object_in_arm_frame" not in cart:
             return {"error": "no object position is available"}, True
+        cubes = cart.get("objects_in_arm_frame") or [cart["object_in_arm_frame"]]
         return {
+            "cubes_mm": [{"cube": index, "centre": [round(v * 1000) for v in cube], "on_lid": cube[2] < 0.035 and abs(cube[0]) < 0.15}
+                         for index, cube in enumerate(cubes)],
+            "travel_method": "paddle on the bench top (no anchor)" if settings.get("anchor") == "desk" else "grip the table leg",
             "object_centre_mm": [round(v * 1000) for v in cart["object_in_arm_frame"]],
             "object_edge_mm": round(settings["object_width_meters"] * 1000),
             "lid_drop_off_release_mm": [round(settings["tray_x_meters"] * 1000), round(settings["tray_y_meters"] * 1000), 40],
@@ -156,6 +162,28 @@ class BoxTools(RelocateTools):
             return {"error": "the gripper is holding something"}, True
         self._settings()
         point = [float(arguments[name]) / 1000 for name in ("x_mm", "y_mm", "z_mm")]
+        cart, settings = self._settings()
+        if settings.get("anchor") == "desk" and self.roll_axis == "y":
+            # No anchor: paddle along the bench until the nearest cube to this point is within reach.
+            def where() -> list[float]:
+                cubes = read_cart()["objects_in_arm_frame"]
+                return min(cubes, key=lambda cube: (cube[0] - point[0]) ** 2 + (cube[1] - where.guess) ** 2)
+
+            cubes = cart["objects_in_arm_frame"]
+            index = min(range(len(cubes)), key=lambda i: (cubes[i][0] - point[0]) ** 2 + (cubes[i][1] - point[1]) ** 2)
+
+            def track() -> list[float]:
+                return read_cart()["objects_in_arm_frame"][index]
+
+            def edge_x() -> float:
+                now = read_cart()
+                return now["settings"]["desk_edge_meters"] - now["x"]
+
+            report = await paddle.paddle_until(self.worm, track, edge_x=edge_x)
+            brief = {key: value for key, value in report.items() if key != "log"}
+            brief["base_travel_mm"] = round(sum((entry.get("true_base_travel_mm") or [0, 0])[1] for entry in report["log"]), 1)
+            brief["note"] = "position after each stroke came from simulator ground truth, standing in for a camera"
+            return brief, not report["within_reach"]
         sideways = self.roll_axis == "y"
         distance = (grip.slide_to_reach(point, (self.post_distance, self.post_side)) if sideways
                     else grip.travel_to_reach(point, self.post_distance))

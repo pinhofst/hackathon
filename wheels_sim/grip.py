@@ -37,26 +37,42 @@ async def _unfold(arm, moving, speed: float) -> str | None:
     return None
 
 
+def approach_of(quaternion: list[float]) -> list[float]:
+    """The direction the jaws point along (the tool frame's +Z) for a tool quaternion [x, y, z, w]."""
+    x, y, z, w = quaternion
+    return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]
+
+
 async def grip_relocate(arm, moving, post_distance: float, distance_mm: float, *, width: float = 0.04,
                         height: float = 0.06, speed: float = 0.3, effort_limit: float = 60.0,
-                        release: bool = True) -> dict:
+                        release: bool = True, taught: dict | None = None) -> dict:
     """Grip a post post_distance metres straight ahead and move the base by distance_mm.
 
     Positive pulls the base toward the post, negative pushes it away. Returns moved_mm from
     joint state, the post's new distance, and why it stopped. Nothing moves if the grasp or
     the far end of the stroke is out of reach.
     """
-    post = [post_distance, 0.0, height]
-    saved, carry.TILTS_DEGREES = carry.TILTS_DEGREES, GRIP_TILTS_DEGREES
-    try:
-        found, shortfall = await carry._plan(arm, post, width, skills.RETREAT_METERS)
-    finally:
-        carry.TILTS_DEGREES = saved
     report: dict = {"requested_mm": distance_mm, "moved_mm": 0.0, "post_distance_mm": round(post_distance * 1000, 1),
                     "verified_by": "joint state: tool travel while the gripper still held the post"}
-    if found is None:
-        return {**report, "reached": False, "stopped_because": f"the post is out of reach by {shortfall:.0f} mm"}
-    tilt, tool, orientation, approach = found
+    if taught is not None:
+        # A grasp shown by hand: use that tool pose exactly, whatever the post's shape or angle.
+        from hebbian_rua.client.contract.station_api import QuaternionOrientation
+
+        tool, tilt = list(taught["position"]), None
+        orientation = QuaternionOrientation(quaternion=list(taught["quaternion"]))
+        approach = approach_of(taught["quaternion"])
+        if await skills._error_mm(arm, skills._back(tool, approach), orientation) > 5.0:
+            return {**report, "reached": False, "stopped_because": "the taught grasp cannot be approached from behind"}
+    else:
+        post = [post_distance, 0.0, height]
+        saved, carry.TILTS_DEGREES = carry.TILTS_DEGREES, GRIP_TILTS_DEGREES
+        try:
+            found, shortfall = await carry._plan(arm, post, width, skills.RETREAT_METERS)
+        finally:
+            carry.TILTS_DEGREES = saved
+        if found is None:
+            return {**report, "reached": False, "stopped_because": f"the post is out of reach by {shortfall:.0f} mm"}
+        tilt, tool, orientation, approach = found
     # Pull along the line from the pan axis through the tool: the arm works in a vertical plane
     # through that axis, so only along it can the gripper keep its direction while it moves.
     heading = math.atan2(tool[1], tool[0] - carry.PAN_AXIS_X)
