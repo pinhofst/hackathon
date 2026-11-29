@@ -58,6 +58,10 @@ async def show_state(station) -> None:
     arm = await station.arm("arm").state()
     say("mode", str(arm.mode))
     say("fault", str(arm.fault))
+    raw = await asyncio.to_thread(read_raw_state)
+    # After a fault or a disable the real station may wait for `hebbian-rua approve-recovery arm`.
+    say("recovery_issue", str(raw.get("recovery_issue")))
+    say("interlocks", str(raw.get("interlocks")))
     say("joints_degrees", [round(math.degrees(v), 1) for v in arm.measured_joints])
     say("joint_loads_percent", await loads())
     if arm.tool is not None:
